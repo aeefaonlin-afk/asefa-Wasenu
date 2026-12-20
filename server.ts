@@ -6,7 +6,6 @@ import zlib from 'node:zlib';
 import express, { NextFunction, Request, Response } from 'express';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { createServer as createViteServer } from 'vite';
 import {
   SettlementTicketInput,
   evaluateTicketsAgainstDraw,
@@ -175,7 +174,12 @@ function loadFirebaseProjectId(): string | undefined {
   } catch {
     // Fallback to environment default
   }
-  return process.env.GOOGLE_CLOUD_PROJECT || process.env.GCLOUD_PROJECT;
+  return (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    process.env.GOOGLE_CLOUD_PROJECT ||
+    process.env.GCLOUD_PROJECT
+  );
 }
 
 const projectId = loadFirebaseProjectId();
@@ -411,7 +415,7 @@ async function requireVerifiedFirebaseToken(
   }
 }
 
-async function startServer() {
+export function createApiApp() {
   const app = express();
   app.disable('x-powered-by');
   app.use((_req, res, next) => {
@@ -422,7 +426,9 @@ async function startServer() {
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     next();
   });
-  app.use(createMobilePayloadMiddleware(process.env.NODE_ENV !== 'production'));
+  if (!process.env.VERCEL) {
+    app.use(createMobilePayloadMiddleware(process.env.NODE_ENV !== 'production'));
+  }
   app.use(express.json({ limit: '2mb' }));
 
   const distIndexPath = path.join(ROOT_DIR, 'dist', 'index.html');
@@ -743,6 +749,12 @@ async function startServer() {
     }
   );
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApiApp();
+
   if (process.env.NODE_ENV !== 'production') {
     app.use((req, res, next) => {
       if (req.method === 'GET' || req.method === 'HEAD') {
@@ -763,6 +775,7 @@ async function startServer() {
       }
       next();
     });
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -804,4 +817,6 @@ async function startServer() {
   });
 }
 
-void startServer();
+if (!process.env.VERCEL) {
+  void startServer();
+}
