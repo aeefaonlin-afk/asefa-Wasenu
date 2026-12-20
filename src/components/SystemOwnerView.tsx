@@ -27,6 +27,8 @@ import {
   buildAllBranchLinksText,
   buildApproveLink,
   buildBroadcastLink,
+  buildLiveAdminConsoleLink,
+  buildLiveApproveLink,
   buildLivePlayerLink,
   buildPlayerLink,
   buildStoreLink,
@@ -327,6 +329,18 @@ export function SystemOwnerView() {
     ...(showLiveSplit
       ? [
           {
+            key: 'adminLive',
+            title: 'Current Working Admin Link (Live Now)',
+            url: buildLiveAdminConsoleLink(),
+            accent: 'border-[#D4AF37]/60 text-[#FDE68A]',
+          },
+          {
+            key: 'approveLive',
+            title: 'Current Working Approve Link (Live Now)',
+            url: buildLiveApproveLink(),
+            accent: 'border-cyan-400/60 text-cyan-300',
+          },
+          {
             key: 'playLive',
             title: 'Current Working Player Link (Live Now)',
             url: livePlayerUrl,
@@ -342,7 +356,7 @@ export function SystemOwnerView() {
     },
     {
       key: 'approve',
-      title: 'Payment Approve & Reject Link',
+      title: showLiveSplit ? 'Payment Approve Link (After Publish)' : 'Payment Approve & Reject Link',
       url: buildApproveLink(),
       accent: 'border-emerald-400/50 text-emerald-300',
     },
@@ -366,14 +380,15 @@ export function SystemOwnerView() {
     },
     {
       key: 'admin',
-      title: 'Admin Console Link',
+      title: showLiveSplit ? 'Admin Console Link (After Publish)' : 'Admin Console Link',
       url: buildAdminConsoleLink(),
       accent: 'border-[#D4AF37]/40 text-[#FDE68A]',
     },
   ];
 
   const handleCopyStandaloneLink = async (key: string, url: string) => {
-    if (key !== 'all' && !validateShareUrl(url, key === 'playLive')) {
+    const allowLive = key === 'playLive' || key === 'adminLive' || key === 'approveLive';
+    if (key !== 'all' && !validateShareUrl(url, allowLive)) {
       setNotice('Invalid link detected.');
       return;
     }
