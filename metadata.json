@@ -1,0 +1,8 @@
+{
+  "name": "NEXAPLAY — Digital Draw Platform",
+  "description": "NEXAPLAY is a premium TV-style digital number-draw entertainment and multi-tenant platform management system.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

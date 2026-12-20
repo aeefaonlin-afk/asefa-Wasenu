@@ -1,0 +1,925 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isPhoneAuthUser() {
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && request.auth.token.email is string
+        && request.auth.token.email.matches('^[0-9]{7,15}@nexaplaykeno\\.local$');
+    }
+
+    function isActiveAuthUser() {
+      return isVerifiedUser() || isPhoneAuthUser();
+    }
+
+    function isBootstrappedOwner() {
+      return isVerifiedUser() && request.auth.token.email.lower() == 'aeefaonlin@gmail.com';
+    }
+
+    function isSystemOwner() {
+      return isBootstrappedOwner() || (isVerifiedUser() && exists(/databases/$(database)/documents/owners/$(request.auth.uid)));
+    }
+
+    function isAdmin() {
+      return isSystemOwner() || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOwnerOf(userId) {
+      return isActiveAuthUser() && request.auth.uid == userId;
+    }
+
+    function isDrawOpenForBet(drawData) {
+      return drawData.status in ['scheduled', 'live']
+        && drawData.drawnNumbers.size() == 0
+        && (
+          drawData.totalTickets == 0
+          || !(drawData.scheduledAt is timestamp)
+          || request.time < drawData.scheduledAt
+          || (
+            drawData.totalTickets == 1
+            && drawData.updatedAt is timestamp
+            && request.time < drawData.updatedAt + duration.value(60, 's')
+          )
+        );
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'userCode', 'username', 'displayName', 'role', 'status', 'clientId', 'registeredAt', 'lastActiveAt'])
+        && data.keys().hasOnly(['uid', 'userCode', 'username', 'displayName', 'role', 'status', 'clientId', 'ticketsCount', 'rewardBalance', 'totalWinningsCards', 'entryLinkType', 'entryLinkClientId', 'lastLinkSeenAt', 'registeredAt', 'lastActiveAt'])
+        && isValidId(data.uid)
+        && data.userCode is string && data.userCode.size() >= 3 && data.userCode.size() <= 32
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 60
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80
+        && data.role in ['user', 'admin', 'owner']
+        && data.status in ['active', 'suspended', 'pending']
+        && data.clientId is string && data.clientId.size() >= 1 && data.clientId.size() <= 64
+        && (!('ticketsCount' in data) || (data.ticketsCount is int && data.ticketsCount >= 0))
+        && (!('rewardBalance' in data) || (data.rewardBalance is number && data.rewardBalance >= 0 && data.rewardBalance <= 1000000000))
+        && (!('totalWinningsCards' in data) || (data.totalWinningsCards is number && data.totalWinningsCards >= 0 && data.totalWinningsCards <= 1000000000))
+        && (!('entryLinkType' in data) || (data.entryLinkType in ['play', 'tv', 'broadcast', 'store', 'direct']))
+        && (!('entryLinkClientId' in data) || (data.entryLinkClientId is string && data.entryLinkClientId.size() <= 64))
+        && (!('lastLinkSeenAt' in data) || (data.lastLinkSeenAt is string && data.lastLinkSeenAt.size() <= 64))
+        && data.registeredAt is timestamp
+        && data.lastActiveAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phone', 'notes', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoleGrant(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'role', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedBy', 'role', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+        && data.role in ['admin', 'owner']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidClientPlatform(data) {
+      return data.keys().hasAll(['id', 'name', 'region', 'brandName', 'status', 'softwareVersion', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'region', 'brandName', 'accentHex', 'status', 'adminEmail', 'adminUid', 'softwareVersion', 'cardBalance', 'totalCardsLoaded', 'totalCardsUsed', 'totalCashPaid', 'cardRatePerEtb', 'commissionRatePercent', 'lastVoidedTicketId', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.region is string && data.region.size() >= 2 && data.region.size() <= 80
+        && data.brandName is string && data.brandName.size() >= 2 && data.brandName.size() <= 80
+        && (!('accentHex' in data) || (data.accentHex is string && data.accentHex.size() <= 16))
+        && data.status in ['active', 'maintenance', 'suspended']
+        && (!('adminEmail' in data) || (data.adminEmail is string && data.adminEmail.size() <= 160))
+        && (!('adminUid' in data) || (data.adminUid is string && data.adminUid.size() <= 128))
+        && data.softwareVersion is string && data.softwareVersion.size() >= 1 && data.softwareVersion.size() <= 32
+        && (!('cardBalance' in data) || (data.cardBalance is number && data.cardBalance >= 0 && data.cardBalance <= 1000000000))
+        && (!('totalCardsLoaded' in data) || (data.totalCardsLoaded is number && data.totalCardsLoaded >= 0 && data.totalCardsLoaded <= 1000000000))
+        && (!('totalCardsUsed' in data) || (data.totalCardsUsed is number && data.totalCardsUsed >= 0 && data.totalCardsUsed <= 1000000000))
+        && (!('totalCashPaid' in data) || (data.totalCashPaid is int && data.totalCashPaid >= 0 && data.totalCashPaid <= 1000000000))
+        && (!('cardRatePerEtb' in data) || (data.cardRatePerEtb is int && data.cardRatePerEtb >= 1 && data.cardRatePerEtb <= 1000))
+        && (!('commissionRatePercent' in data) || (data.commissionRatePercent is int && data.commissionRatePercent >= 0 && data.commissionRatePercent <= 100))
+        && (!('lastVoidedTicketId' in data) || isValidId(data.lastVoidedTicketId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWalletTopup(data) {
+      return data.keys().hasAll(['id', 'clientId', 'clientName', 'cashPaidEtb', 'cardsAdded', 'ratePerEtb', 'previousBalance', 'newBalance', 'loadedByUid', 'loadedByName', 'createdAt'])
+        && data.keys().hasOnly(['id', 'clientId', 'clientName', 'cashPaidEtb', 'cardsAdded', 'ratePerEtb', 'previousBalance', 'newBalance', 'note', 'loadedByUid', 'loadedByName', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 100
+        && data.cashPaidEtb is int && data.cashPaidEtb >= 0 && data.cashPaidEtb <= 100000000
+        && data.cardsAdded is int && data.cardsAdded >= 1 && data.cardsAdded <= 1000000000
+        && data.ratePerEtb is int && data.ratePerEtb >= 1 && data.ratePerEtb <= 1000
+        && data.previousBalance is int && data.previousBalance >= 0
+        && data.newBalance is int && data.newBalance == data.previousBalance + data.cardsAdded
+        && (!('note' in data) || (data.note is string && data.note.size() <= 200))
+        && isValidId(data.loadedByUid)
+        && data.loadedByName is string && data.loadedByName.size() >= 1 && data.loadedByName.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPublicBetFeed(data) {
+      return data.keys().hasAll(['id', 'drawId', 'drawCode', 'clientId', 'maskedPlayer', 'selectedNumbers', 'stakeCards', 'status', 'visibility', 'createdAt'])
+        && data.keys().hasOnly(['id', 'drawId', 'drawCode', 'clientId', 'maskedPlayer', 'selectedNumbers', 'stakeCards', 'status', 'visibility', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.drawId)
+        && data.drawCode is string && data.drawCode.size() >= 3 && data.drawCode.size() <= 40
+        && data.clientId is string && data.clientId.size() >= 1 && data.clientId.size() <= 64
+        && data.maskedPlayer is string && data.maskedPlayer.size() >= 2 && data.maskedPlayer.size() <= 24
+        && data.selectedNumbers is list && data.selectedNumbers.size() >= 0 && data.selectedNumbers.size() <= 10
+        && (data.selectedNumbers.size() == 0 || (data.selectedNumbers[0] is int && data.selectedNumbers[0] >= 1 && data.selectedNumbers[0] <= 80))
+        && data.stakeCards is int && data.stakeCards >= 1 && data.stakeCards <= 100000
+        && data.status in ['Waiting', 'Evaluated', 'Voided']
+        && data.visibility == 'public'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSoftwareLicense(data) {
+      return data.keys().hasAll(['id', 'clientId', 'clientName', 'licenseKey', 'softwareVersion', 'activationStatus', 'maxTerminals', 'issuedAt', 'expiresAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'clientId', 'clientName', 'licenseKey', 'softwareVersion', 'activationStatus', 'maxTerminals', 'issuedAt', 'expiresAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 2 && data.clientName.size() <= 100
+        && data.licenseKey is string && data.licenseKey.size() >= 8 && data.licenseKey.size() <= 64
+        && data.softwareVersion is string && data.softwareVersion.size() >= 1 && data.softwareVersion.size() <= 32
+        && data.activationStatus in ['active', 'expired', 'revoked', 'trial']
+        && data.maxTerminals is int && data.maxTerminals >= 1 && data.maxTerminals <= 10000
+        && data.issuedAt is timestamp
+        && data.expiresAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDrawRecord(data) {
+      return data.keys().hasAll(['id', 'drawCode', 'clientId', 'title', 'status', 'visibility', 'scheduledAt', 'drawnNumbers', 'countdownSeconds', 'totalTickets', 'matchedOutcomes', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'drawCode', 'clientId', 'title', 'status', 'visibility', 'scheduledAt', 'completedAt', 'drawnNumbers', 'bonusNumber', 'countdownSeconds', 'totalTickets', 'matchedOutcomes', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.drawCode is string && data.drawCode.size() >= 3 && data.drawCode.size() <= 40
+        && data.clientId is string && data.clientId.size() >= 1 && data.clientId.size() <= 64
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 100
+        && data.status in ['scheduled', 'live', 'completed', 'cancelled']
+        && data.visibility == 'public'
+        && data.scheduledAt is timestamp
+        && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 64))
+        && data.drawnNumbers is list && data.drawnNumbers.size() <= 20
+        && (data.drawnNumbers.size() == 0 || (data.drawnNumbers[0] is int && data.drawnNumbers[0] >= 1 && data.drawnNumbers[0] <= 80))
+        && (!('bonusNumber' in data) || (data.bonusNumber is int && data.bonusNumber >= 1 && data.bonusNumber <= 80))
+        && data.countdownSeconds is int && data.countdownSeconds >= 0 && data.countdownSeconds <= 86400
+        && data.totalTickets is int && data.totalTickets >= 0
+        && data.matchedOutcomes is int && data.matchedOutcomes >= 0
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDrawSchedule(data) {
+      return data.keys().hasAll(['id', 'title', 'drawCodePrefix', 'clientId', 'scheduleType', 'recurrenceFrequency', 'intervalMinutes', 'daysOfWeek', 'timeOfDay', 'scheduledDateTime', 'nextRunAt', 'countdownSeconds', 'autoLaunch', 'isEnabled', 'visibility', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'drawCodePrefix', 'clientId', 'scheduleType', 'recurrenceFrequency', 'intervalMinutes', 'daysOfWeek', 'timeOfDay', 'scheduledDateTime', 'nextRunAt', 'countdownSeconds', 'autoLaunch', 'isEnabled', 'visibility', 'lastTriggeredAt', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 100
+        && data.drawCodePrefix is string && data.drawCodePrefix.size() >= 2 && data.drawCodePrefix.size() <= 20
+        && isValidId(data.clientId)
+        && data.scheduleType in ['one_off', 'recurring']
+        && data.recurrenceFrequency in ['none', 'interval', 'daily', 'weekly']
+        && data.intervalMinutes is int && data.intervalMinutes >= 0 && data.intervalMinutes <= 10080
+        && data.daysOfWeek is list && data.daysOfWeek.size() <= 7
+        && (data.daysOfWeek.size() == 0 || (data.daysOfWeek[0] is int && data.daysOfWeek[0] >= 0 && data.daysOfWeek[0] <= 6))
+        && data.timeOfDay is string && data.timeOfDay.size() >= 1 && data.timeOfDay.size() <= 8
+        && data.scheduledDateTime is timestamp
+        && data.nextRunAt is timestamp
+        && data.countdownSeconds is int && data.countdownSeconds >= 15 && data.countdownSeconds <= 86400
+        && data.autoLaunch is bool
+        && data.isEnabled is bool
+        && data.visibility == 'public'
+        && (!('lastTriggeredAt' in data) || (data.lastTriggeredAt is string && data.lastTriggeredAt.size() <= 64))
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDrawResult(data) {
+      return data.keys().hasAll(['id', 'drawId', 'drawCode', 'clientId', 'drawnNumbers', 'verifiedByUid', 'verifiedByName', 'outcomeSummary', 'matchedTicketsCount', 'topMatchTier', 'visibility', 'recordedAt'])
+        && data.keys().hasOnly(['id', 'drawId', 'drawCode', 'clientId', 'drawnNumbers', 'bonusNumber', 'verifiedByUid', 'verifiedByName', 'outcomeSummary', 'matchedTicketsCount', 'topMatchTier', 'totalPayoutCards', 'serverValidationHash', 'visibility', 'recordedAt'])
+        && isValidId(data.id)
+        && isValidId(data.drawId)
+        && data.drawCode is string && data.drawCode.size() >= 3 && data.drawCode.size() <= 40
+        && data.clientId is string && data.clientId.size() >= 1 && data.clientId.size() <= 64
+        && data.drawnNumbers is list && data.drawnNumbers.size() >= 1 && data.drawnNumbers.size() <= 20
+        && data.drawnNumbers[0] is int
+        && (!('bonusNumber' in data) || (data.bonusNumber is int && data.bonusNumber >= 1 && data.bonusNumber <= 80))
+        && isValidId(data.verifiedByUid)
+        && data.verifiedByName is string && data.verifiedByName.size() >= 1 && data.verifiedByName.size() <= 80
+        && data.outcomeSummary is string && data.outcomeSummary.size() >= 1 && data.outcomeSummary.size() <= 240
+        && data.matchedTicketsCount is int && data.matchedTicketsCount >= 0
+        && data.topMatchTier is string && data.topMatchTier.size() >= 1 && data.topMatchTier.size() <= 60
+        && (!('totalPayoutCards' in data) || (data.totalPayoutCards is int && data.totalPayoutCards >= 0 && data.totalPayoutCards <= 1000000000))
+        && (!('serverValidationHash' in data) || (data.serverValidationHash is string && data.serverValidationHash.size() <= 128))
+        && data.visibility == 'public'
+        && data.recordedAt is timestamp;
+    }
+
+    function isValidDigitalTicket(data) {
+      return data.keys().hasAll(['id', 'ticketCode', 'userId', 'username', 'drawId', 'drawCode', 'clientId', 'selectedNumbers', 'spotCount', 'matchedNumbers', 'matchCount', 'outcomeLabel', 'status', 'qrPayload', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ticketCode', 'userId', 'username', 'drawId', 'drawCode', 'clientId', 'selectedNumbers', 'spotCount', 'stakeCards', 'fundingSource', 'matchedNumbers', 'matchCount', 'outcomeLabel', 'payoutMultiplier', 'payoutCards', 'validatedByServer', 'validationHash', 'autoCredited', 'redeemed', 'redeemedAt', 'redeemedByUid', 'redeemedByName', 'status', 'qrPayload', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.ticketCode is string && data.ticketCode.size() >= 4 && data.ticketCode.size() <= 40
+        && isValidId(data.userId)
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 80
+        && isValidId(data.drawId)
+        && data.drawCode is string && data.drawCode.size() >= 3 && data.drawCode.size() <= 40
+        && data.clientId is string && data.clientId.size() >= 1 && data.clientId.size() <= 64
+        && data.selectedNumbers is list && data.selectedNumbers.size() >= 1 && data.selectedNumbers.size() <= 10
+        && data.selectedNumbers[0] is int && data.selectedNumbers[0] >= 1 && data.selectedNumbers[0] <= 80
+        && data.spotCount is int && data.spotCount >= 1 && data.spotCount <= 10
+        && (!('stakeCards' in data) || (data.stakeCards is int && data.stakeCards >= 1 && data.stakeCards <= 100000))
+        && (!('fundingSource' in data) || (data.fundingSource in ['user', 'client']))
+        && data.matchedNumbers is list && data.matchedNumbers.size() <= 10
+        && data.matchCount is int && data.matchCount >= 0 && data.matchCount <= 10
+        && data.outcomeLabel is string && data.outcomeLabel.size() >= 1 && data.outcomeLabel.size() <= 64
+        && (!('payoutMultiplier' in data) || (data.payoutMultiplier is number && data.payoutMultiplier >= 0 && data.payoutMultiplier <= 10000))
+        && (!('payoutCards' in data) || (data.payoutCards is int && data.payoutCards >= 0 && data.payoutCards <= 10000000))
+        && (!('validatedByServer' in data) || data.validatedByServer is bool)
+        && (!('validationHash' in data) || (data.validationHash is string && data.validationHash.size() <= 128))
+        && (!('autoCredited' in data) || data.autoCredited is bool)
+        && (!('redeemed' in data) || data.redeemed is bool)
+        && (!('redeemedAt' in data) || (data.redeemedAt is string && data.redeemedAt.size() <= 64))
+        && (!('redeemedByUid' in data) || (data.redeemedByUid is string && data.redeemedByUid.size() <= 128))
+        && (!('redeemedByName' in data) || (data.redeemedByName is string && data.redeemedByName.size() <= 80))
+        && data.status in ['active', 'evaluated', 'voided']
+        && data.qrPayload is string && data.qrPayload.size() >= 4 && data.qrPayload.size() <= 256
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'userId', 'scope', 'category', 'title', 'message', 'isRead', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'scope', 'category', 'title', 'message', 'isRead', 'createdAt'])
+        && isValidId(data.id)
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.scope in ['user', 'broadcast', 'admin']
+        && data.category in ['draw', 'ticket', 'system', 'license']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 320
+        && data.isRead is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['id', 'actorUid', 'actorName', 'actorRole', 'action', 'category', 'targetId', 'details', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorUid', 'actorName', 'actorRole', 'action', 'category', 'targetId', 'details', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.actorUid)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80
+        && data.actorRole in ['user', 'admin', 'owner']
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
+        && data.category in ['auth', 'draw', 'ticket', 'wallet', 'user', 'admin', 'owner', 'settings', 'backup']
+        && data.targetId is string && data.targetId.size() <= 128
+        && data.details is string && data.details.size() <= 400
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPlatformSetting(data) {
+      return data.keys().hasAll(['id', 'scope', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'scope', 'brandName', 'tagline', 'logoVariant', 'accentColor', 'goldColor', 'cardThemeId', 'requireLinkApproval', 'soundEnabled', 'chimeVolume', 'tvGridSize', 'autoAdvanceSeconds', 'showTicker', 'autoPrintTicket', 'adminPinHash', 'softwareVersion', 'releaseChannel', 'maintenanceMode', 'paymentAccountName', 'paymentAccountNumber', 'paymentAwashName', 'paymentAwashNumber', 'paymentTelebirrName', 'paymentTelebirrNumber', 'paymentInstructions', 'updatedBy', 'updatedAt'])
+        && isValidId(data.id)
+        && data.scope in ['public', 'admin']
+        && (!('brandName' in data) || (data.brandName is string && data.brandName.size() <= 80))
+        && (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 140))
+        && (!('logoVariant' in data) || (data.logoVariant in ['hexagon', 'diamond', 'ring']))
+        && (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() <= 24))
+        && (!('goldColor' in data) || (data.goldColor is string && data.goldColor.size() <= 24))
+        && (!('cardThemeId' in data) || (data.cardThemeId in ['emerald', 'gold', 'sapphire', 'ruby', 'violet', 'aurora', 'obsidian', 'royal_spectrum', 'coral_gold', 'cyan_aurora', 'crimson_royal', 'neon_jade']))
+        && (!('requireLinkApproval' in data) || data.requireLinkApproval is bool)
+        && (!('soundEnabled' in data) || data.soundEnabled is bool)
+        && (!('chimeVolume' in data) || (data.chimeVolume is int && data.chimeVolume >= 0 && data.chimeVolume <= 100))
+        && (!('tvGridSize' in data) || (data.tvGridSize is int && data.tvGridSize == 80))
+        && (!('autoAdvanceSeconds' in data) || (data.autoAdvanceSeconds is int && data.autoAdvanceSeconds >= 10 && data.autoAdvanceSeconds <= 3600))
+        && (!('showTicker' in data) || data.showTicker is bool)
+        && (!('autoPrintTicket' in data) || data.autoPrintTicket is bool)
+        && (!('adminPinHash' in data) || (data.adminPinHash is string && data.adminPinHash.size() >= 64 && data.adminPinHash.size() <= 128))
+        && (!('softwareVersion' in data) || (data.softwareVersion is string && data.softwareVersion.size() <= 32))
+        && (!('releaseChannel' in data) || (data.releaseChannel is string && data.releaseChannel.size() <= 32))
+        && (!('maintenanceMode' in data) || data.maintenanceMode is bool)
+        && (!('paymentAccountName' in data) || (data.paymentAccountName is string && data.paymentAccountName.size() <= 100))
+        && (!('paymentAccountNumber' in data) || (data.paymentAccountNumber is string && data.paymentAccountNumber.size() <= 80))
+        && (!('paymentAwashName' in data) || (data.paymentAwashName is string && data.paymentAwashName.size() <= 100))
+        && (!('paymentAwashNumber' in data) || (data.paymentAwashNumber is string && data.paymentAwashNumber.size() <= 80))
+        && (!('paymentTelebirrName' in data) || (data.paymentTelebirrName is string && data.paymentTelebirrName.size() <= 100))
+        && (!('paymentTelebirrNumber' in data) || (data.paymentTelebirrNumber is string && data.paymentTelebirrNumber.size() <= 80))
+        && (!('paymentInstructions' in data) || (data.paymentInstructions is string && data.paymentInstructions.size() <= 240))
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll(['id', 'clientId', 'clientName', 'submittedByUid', 'submittedByName', 'subject', 'message', 'priority', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'clientId', 'clientName', 'submittedByUid', 'submittedByName', 'subject', 'message', 'priority', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 100
+        && isValidId(data.submittedByUid)
+        && data.submittedByName is string && data.submittedByName.size() >= 1 && data.submittedByName.size() <= 80
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 140
+        && data.message is string && data.message.size() >= 2 && data.message.size() <= 800
+        && data.priority in ['low', 'normal', 'high', 'critical']
+        && data.status in ['open', 'in_progress', 'resolved']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSystemBackup(data) {
+      return data.keys().hasAll(['id', 'createdByUid', 'createdByName', 'summary', 'recordCount', 'checksum', 'createdAt'])
+        && data.keys().hasOnly(['id', 'createdByUid', 'createdByName', 'summary', 'recordCount', 'checksum', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 200
+        && data.recordCount is int && data.recordCount >= 0
+        && data.checksum is string && data.checksum.size() >= 6 && data.checksum.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Startup connectivity check document
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Users (Public Non-PII Profiles)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwnerOf(userId) || isAdmin());
+      allow list: if isSignedIn() && (isBootstrappedOwner() || isAdmin() || resource.data.uid == request.auth.uid);
+      allow create: if isValidId(userId)
+        && isActiveAuthUser()
+        && isValidUserProfile(incoming())
+        && incoming().registeredAt == request.time
+        && incoming().lastActiveAt == request.time
+        && (
+          isSystemOwner()
+          || (isOwnerOf(userId) && incoming().uid == request.auth.uid && incoming().role == 'user' && incoming().status in ['active', 'pending'])
+        );
+      allow update: if isValidId(userId)
+        && isActiveAuthUser()
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().registeredAt == existing().registeredAt
+        && incoming().lastActiveAt == request.time
+        && (
+          isSystemOwner()
+          || (isAdmin() && existing().role != 'owner' && incoming().role in ['user', 'admin'] && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'status', 'role', 'clientId', 'ticketsCount', 'rewardBalance', 'totalWinningsCards', 'lastActiveAt']))
+          || (isAdmin() && incoming().role == existing().role && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['ticketsCount', 'rewardBalance', 'totalWinningsCards', 'lastActiveAt']))
+          || (
+            isOwnerOf(userId)
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && (
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'ticketsCount', 'rewardBalance', 'totalWinningsCards', 'entryLinkType', 'entryLinkClientId', 'lastLinkSeenAt', 'lastActiveAt'])
+                && (!('rewardBalance' in incoming()) || (!('rewardBalance' in existing()) && incoming().rewardBalance == 0) || ('rewardBalance' in existing() && incoming().rewardBalance <= existing().rewardBalance))
+                && (!('totalWinningsCards' in incoming()) || (!('totalWinningsCards' in existing()) && incoming().totalWinningsCards == 0) || ('totalWinningsCards' in existing() && incoming().totalWinningsCards <= existing().totalWinningsCards))
+                && (!('ticketsCount' in incoming()) || !('ticketsCount' in existing()) || incoming().ticketsCount >= existing().ticketsCount)
+              )
+              || (
+                incoming().diff(existing()).affectedKeys().hasOnly(['rewardBalance', 'totalWinningsCards', 'lastActiveAt'])
+                && incoming().rewardBalance is int
+                && incoming().totalWinningsCards is int
+                && (
+                  (
+                    existing().rewardBalance is int
+                    && existing().totalWinningsCards is int
+                    && incoming().rewardBalance > existing().rewardBalance
+                    && incoming().totalWinningsCards > existing().totalWinningsCards
+                    && (incoming().rewardBalance - existing().rewardBalance) == (incoming().totalWinningsCards - existing().totalWinningsCards)
+                    && (incoming().rewardBalance - existing().rewardBalance) <= 500000
+                  )
+                  || (
+                    (!('totalWinningsCards' in existing()) || !(existing().totalWinningsCards is int))
+                    && existing().rewardBalance is int
+                    && incoming().rewardBalance > existing().rewardBalance
+                    && incoming().totalWinningsCards == (incoming().rewardBalance - existing().rewardBalance)
+                    && incoming().totalWinningsCards <= 500000
+                  )
+                )
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(userId) && isSystemOwner();
+
+      // Isolated PII subcollection
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwnerOf(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwnerOf(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(docId)
+          && isActiveAuthUser()
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == userId
+          && incoming().updatedAt == request.time
+          && (isOwnerOf(userId) || isAdmin());
+        allow update: if isValidId(userId) && isValidId(docId)
+          && isActiveAuthUser()
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && (isOwnerOf(userId) || isAdmin());
+        allow delete: if isValidId(userId) && isValidId(docId) && isSystemOwner();
+      }
+    }
+
+    // Authoritative Admin & System Owner Role Tables
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwnerOf(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(uid)
+        && isSystemOwner()
+        && isValidRoleGrant(incoming())
+        && incoming().uid == uid
+        && incoming().role == 'admin'
+        && incoming().grantedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow delete: if isValidId(uid) && isSystemOwner();
+    }
+
+    match /owners/{uid} {
+      allow get: if isValidId(uid) && (isOwnerOf(uid) || isSystemOwner());
+      allow list: if isSystemOwner();
+      allow create, update: if isValidId(uid)
+        && isSystemOwner()
+        && isValidRoleGrant(incoming())
+        && incoming().uid == uid
+        && incoming().role == 'owner'
+        && incoming().grantedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow delete: if isValidId(uid) && isBootstrappedOwner();
+    }
+
+    // Client Platforms & Sub-Tenant Card Wallets (System Owner funded; atomic card deduction on ticket issue)
+    match /clients/{clientId} {
+      allow get: if isValidId(clientId) && isSignedIn();
+      allow list: if isSignedIn() && (isBootstrappedOwner() || resource.data.status in ['active', 'maintenance', 'suspended']);
+      allow create: if isValidId(clientId)
+        && isSystemOwner()
+        && isValidClientPlatform(incoming())
+        && incoming().id == clientId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(clientId)
+        && isActiveAuthUser()
+        && isValidClientPlatform(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSystemOwner()
+          || (
+            existing().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['cardBalance', 'totalCardsUsed', 'updatedAt'])
+            && existing().cardBalance is number
+            && incoming().cardBalance is number
+            && incoming().cardBalance >= 0
+            && incoming().cardBalance < existing().cardBalance
+            && incoming().totalCardsUsed is number
+            && (
+              ('totalCardsUsed' in existing() && existing().totalCardsUsed is number && incoming().totalCardsUsed - existing().totalCardsUsed == existing().cardBalance - incoming().cardBalance)
+              || (!('totalCardsUsed' in existing()) && incoming().totalCardsUsed == existing().cardBalance - incoming().cardBalance)
+            )
+          )
+          || (
+            isAdmin()
+            && existing().status == 'active'
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clientId == clientId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['cardBalance', 'totalCardsUsed', 'lastVoidedTicketId', 'updatedAt'])
+            && incoming().lastVoidedTicketId is string
+            && isValidId(incoming().lastVoidedTicketId)
+            && exists(/databases/$(database)/documents/tickets/$(incoming().lastVoidedTicketId))
+            && get(/databases/$(database)/documents/tickets/$(incoming().lastVoidedTicketId)).data.clientId == clientId
+            && get(/databases/$(database)/documents/tickets/$(incoming().lastVoidedTicketId)).data.status == 'active'
+            && getAfter(/databases/$(database)/documents/tickets/$(incoming().lastVoidedTicketId)).data.status == 'voided'
+            && incoming().cardBalance is number
+            && existing().cardBalance is number
+            && incoming().cardBalance - existing().cardBalance == get(/databases/$(database)/documents/tickets/$(incoming().lastVoidedTicketId)).data.stakeCards
+            && (
+              !('totalCardsUsed' in existing())
+              || (
+                existing().totalCardsUsed is number
+                && (
+                  (existing().totalCardsUsed >= (incoming().cardBalance - existing().cardBalance) && incoming().totalCardsUsed == existing().totalCardsUsed - (incoming().cardBalance - existing().cardBalance))
+                  || (existing().totalCardsUsed < (incoming().cardBalance - existing().cardBalance) && incoming().totalCardsUsed == 0)
+                )
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(clientId) && isSystemOwner();
+    }
+
+    // Sub-Tenant Card Wallet Top-Up Ledger (Immutable; System Owner writes; Owner/Sub-Tenant Admin reads own)
+    match /walletTopups/{topupId} {
+      allow get: if isValidId(topupId) && (isSystemOwner() || (isAdmin() && (resource == null || existing().clientId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clientId)));
+      allow list: if isSystemOwner() || (isAdmin() && resource.data.clientId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.clientId);
+      allow create: if isValidId(topupId)
+        && isSystemOwner()
+        && isValidWalletTopup(incoming())
+        && incoming().id == topupId
+        && incoming().loadedByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Anonymized Public Bet Feed for 1-80 Player Board (Zero PII)
+    match /publicBetFeed/{feedId} {
+      allow get: if isValidId(feedId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+      allow create: if isValidId(feedId)
+        && isActiveAuthUser()
+        && isValidPublicBetFeed(incoming())
+        && incoming().id == feedId
+        && incoming().selectedNumbers.size() == 0
+        && incoming().status == 'Waiting'
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/draws/$(incoming().drawId))
+        && isDrawOpenForBet(get(/databases/$(database)/documents/draws/$(incoming().drawId)).data)
+        && exists(/databases/$(database)/documents/clients/$(incoming().clientId))
+        && get(/databases/$(database)/documents/clients/$(incoming().clientId)).data.status == 'active'
+        && (
+          (
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.rewardBalance is number
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.rewardBalance >= incoming().stakeCards
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.rewardBalance == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.rewardBalance - incoming().stakeCards
+          )
+          || (
+            isAdmin()
+            && get(/databases/$(database)/documents/clients/$(incoming().clientId)).data.cardBalance is number
+            && get(/databases/$(database)/documents/clients/$(incoming().clientId)).data.cardBalance >= incoming().stakeCards
+            && getAfter(/databases/$(database)/documents/clients/$(incoming().clientId)).data.cardBalance == get(/databases/$(database)/documents/clients/$(incoming().clientId)).data.cardBalance - incoming().stakeCards
+          )
+        );
+      allow update: if isValidId(feedId)
+        && isActiveAuthUser()
+        && isValidPublicBetFeed(incoming())
+        && incoming().id == existing().id
+        && incoming().drawId == existing().drawId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin()
+          || (
+            existing().status == 'Waiting'
+            && incoming().status == 'Evaluated'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+            && getAfter(/databases/$(database)/documents/draws/$(existing().drawId)).data.status == 'completed'
+          )
+        );
+      allow delete: if isValidId(feedId) && isSystemOwner();
+    }
+
+    // Software Licenses (Strictly System Owner write, Admin/Owner read)
+    match /licenses/{licenseId} {
+      allow get: if isValidId(licenseId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(licenseId)
+        && isSystemOwner()
+        && isValidSoftwareLicense(incoming())
+        && incoming().id == licenseId
+        && incoming().issuedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(licenseId)
+        && isSystemOwner()
+        && isValidSoftwareLicense(incoming())
+        && incoming().id == existing().id
+        && incoming().issuedAt == existing().issuedAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(licenseId) && isSystemOwner();
+    }
+
+    // Draws (Public non-PII schedule & draw numbers; Admin/Owner write)
+    match /draws/{drawId} {
+      allow get: if isValidId(drawId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+      allow create: if isValidId(drawId)
+        && isActiveAuthUser()
+        && isValidDrawRecord(incoming())
+        && incoming().id == drawId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().status == 'live'
+            && incoming().drawnNumbers.size() == 0
+            && incoming().totalTickets == 0
+            && incoming().matchedOutcomes == 0
+            && exists(/databases/$(database)/documents/clients/$(incoming().clientId))
+            && get(/databases/$(database)/documents/clients/$(incoming().clientId)).data.status == 'active'
+          )
+        );
+      allow update: if isValidId(drawId)
+        && isActiveAuthUser()
+        && isValidDrawRecord(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().status in ['scheduled', 'live']
+            && incoming().status == existing().status
+            && incoming().drawnNumbers == existing().drawnNumbers
+            && incoming().totalTickets == existing().totalTickets + 1
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['totalTickets', 'updatedAt'])
+              || (
+                existing().totalTickets == 0
+                && incoming().scheduledAt is timestamp
+                && incoming().diff(existing()).affectedKeys().hasOnly(['totalTickets', 'scheduledAt', 'updatedAt'])
+              )
+            )
+          )
+          || (
+            existing().status in ['scheduled', 'live']
+            && exists(/databases/$(database)/documents/clients/$(existing().clientId))
+            && get(/databases/$(database)/documents/clients/$(existing().clientId)).data.status == 'active'
+            && (
+              (
+                existing().status == 'scheduled'
+                && incoming().status == 'live'
+                && incoming().drawnNumbers == existing().drawnNumbers
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              )
+              || (
+                incoming().status == 'live'
+                && incoming().drawnNumbers.size() == existing().drawnNumbers.size() + 1
+                && incoming().drawnNumbers.size() <= 20
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'drawnNumbers', 'updatedAt'])
+              )
+              || (
+                incoming().status == 'completed'
+                && existing().drawnNumbers.size() >= 19
+                && incoming().drawnNumbers.size() == 20
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'drawnNumbers', 'bonusNumber', 'countdownSeconds', 'matchedOutcomes', 'completedAt', 'updatedAt'])
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(drawId) && isSystemOwner();
+    }
+
+    // Draw Schedules (System Owner managed recurring & one-off draw times)
+    match /drawSchedules/{scheduleId} {
+      allow get: if isValidId(scheduleId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+      allow create: if isValidId(scheduleId)
+        && isSystemOwner()
+        && isValidDrawSchedule(incoming())
+        && incoming().id == scheduleId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(scheduleId)
+        && isSystemOwner()
+        && isValidDrawSchedule(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(scheduleId) && isSystemOwner();
+    }
+
+    // Official Draw Results
+    match /results/{resultId} {
+      allow get: if isValidId(resultId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+      allow create: if isValidId(resultId)
+        && isActiveAuthUser()
+        && isValidDrawResult(incoming())
+        && incoming().id == resultId
+        && incoming().verifiedByUid == request.auth.uid
+        && incoming().recordedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().serverValidationHash is string
+            && incoming().serverValidationHash.size() >= 16
+            && getAfter(/databases/$(database)/documents/draws/$(incoming().drawId)).data.status == 'completed'
+          )
+        )
+        && (exists(/databases/$(database)/documents/draws/$(incoming().drawId)) || existsAfter(/databases/$(database)/documents/draws/$(incoming().drawId)));
+      allow update: if isValidId(resultId)
+        && isSystemOwner()
+        && isValidDrawResult(incoming())
+        && incoming().id == existing().id
+        && incoming().drawId == existing().drawId;
+      allow delete: if isValidId(resultId) && isSystemOwner();
+    }
+
+    // Digital Tickets (User creates own ticket or Admin/Owner assigns to registered user; single-ID QR lookup allowed)
+    match /tickets/{ticketId} {
+      allow get: if isValidId(ticketId) && isSignedIn();
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow create: if isValidId(ticketId)
+        && isActiveAuthUser()
+        && isValidDigitalTicket(incoming())
+        && incoming().id == ticketId
+        && (incoming().userId == request.auth.uid || (isAdmin() && exists(/databases/$(database)/documents/users/$(incoming().userId))))
+        && incoming().status == 'active'
+        && incoming().spotCount == incoming().selectedNumbers.size()
+        && incoming().matchCount == 0
+        && incoming().matchedNumbers.size() == 0
+        && (!('payoutCards' in incoming()) || incoming().payoutCards == 0)
+        && (!('payoutMultiplier' in incoming()) || incoming().payoutMultiplier == 0)
+        && (!('redeemed' in incoming()) || incoming().redeemed == false)
+        && !('validatedByServer' in incoming())
+        && !('autoCredited' in incoming())
+        && ('stakeCards' in incoming())
+        && incoming().stakeCards is int
+        && incoming().stakeCards >= 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/draws/$(incoming().drawId))
+        && isDrawOpenForBet(get(/databases/$(database)/documents/draws/$(incoming().drawId)).data)
+        && exists(/databases/$(database)/documents/clients/$(incoming().clientId))
+        && get(/databases/$(database)/documents/clients/$(incoming().clientId)).data.status == 'active'
+        && (
+          (
+            (!('fundingSource' in incoming()) || incoming().fundingSource == 'client')
+            && isAdmin()
+            && get(/databases/$(database)/documents/clients/$(incoming().clientId)).data.cardBalance is number
+            && get(/databases/$(database)/documents/clients/$(incoming().clientId)).data.cardBalance >= incoming().stakeCards
+            && getAfter(/databases/$(database)/documents/clients/$(incoming().clientId)).data.cardBalance == get(/databases/$(database)/documents/clients/$(incoming().clientId)).data.cardBalance - incoming().stakeCards
+          )
+          || (
+            (!('fundingSource' in incoming()) || incoming().fundingSource == 'user')
+            && incoming().userId == request.auth.uid
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.rewardBalance is number
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.rewardBalance >= incoming().stakeCards
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.rewardBalance == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.rewardBalance - incoming().stakeCards
+          )
+        );
+      allow update: if isValidId(ticketId)
+        && isActiveAuthUser()
+        && isValidDigitalTicket(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().drawId == existing().drawId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && (
+              incoming().status != 'voided'
+              || (
+                existing().status == 'active'
+                && exists(/databases/$(database)/documents/draws/$(existing().drawId))
+                && get(/databases/$(database)/documents/draws/$(existing().drawId)).data.status in ['scheduled', 'live']
+                && get(/databases/$(database)/documents/draws/$(existing().drawId)).data.drawnNumbers.size() == 0
+              )
+            )
+          )
+          || (
+            existing().userId == request.auth.uid
+            && existing().status == 'active'
+            && incoming().status == 'evaluated'
+            && incoming().validatedByServer == true
+            && incoming().validationHash is string
+            && incoming().validationHash.size() >= 16
+            && incoming().selectedNumbers == existing().selectedNumbers
+            && incoming().spotCount == existing().spotCount
+            && incoming().stakeCards == existing().stakeCards
+            && (get(/databases/$(database)/documents/draws/$(existing().drawId)).data.status == 'completed' || getAfter(/databases/$(database)/documents/draws/$(existing().drawId)).data.status == 'completed')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['matchedNumbers', 'matchCount', 'outcomeLabel', 'payoutMultiplier', 'payoutCards', 'validatedByServer', 'validationHash', 'autoCredited', 'redeemed', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(ticketId) && isSystemOwner();
+    }
+
+    // Notifications
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (isAdmin() || resource == null || existing().userId == request.auth.uid || existing().scope == 'broadcast');
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid || resource.data.scope == 'broadcast');
+      allow create: if isValidId(notificationId)
+        && isActiveAuthUser()
+        && isValidNotification(incoming())
+        && incoming().id == notificationId
+        && incoming().createdAt == request.time
+        && (isAdmin() || (incoming().userId == request.auth.uid && incoming().scope == 'user'));
+      allow update: if isValidId(notificationId)
+        && isActiveAuthUser()
+        && isValidNotification(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin()
+          || (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']))
+        );
+      allow delete: if isValidId(notificationId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+    }
+
+    // Activity & Security Audit Logs (Strictly Immutable, Admin-Only Reads for Card & Ticket Transparency)
+    match /activityLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId)
+        && isActiveAuthUser()
+        && isValidActivityLog(incoming())
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Platform & TV Settings (Colors, Branding, & Link Approval strictly System Owner only)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isSignedIn() && (resource == null || existing().scope == 'public' || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || resource.data.scope == 'public');
+      allow create: if isValidId(settingId)
+        && isSystemOwner()
+        && isValidPlatformSetting(incoming())
+        && incoming().id == settingId
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId)
+        && isActiveAuthUser()
+        && isValidPlatformSetting(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && (
+          isSystemOwner()
+          || (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['soundEnabled', 'chimeVolume', 'autoAdvanceSeconds', 'showTicker', 'autoPrintTicket', 'updatedBy', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Support Tickets (Client Admins <-> System Owners)
+    match /supportTickets/{supportId} {
+      allow get: if isValidId(supportId) && (isSystemOwner() || isAdmin() || (isSignedIn() && (resource == null || existing().submittedByUid == request.auth.uid)));
+      allow list: if isSignedIn() && (isAdmin() || resource.data.submittedByUid == request.auth.uid);
+      allow create: if isValidId(supportId)
+        && isActiveAuthUser()
+        && isValidSupportTicket(incoming())
+        && incoming().id == supportId
+        && incoming().submittedByUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(supportId)
+        && isActiveAuthUser()
+        && isValidSupportTicket(incoming())
+        && incoming().id == existing().id
+        && incoming().submittedByUid == existing().submittedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isSystemOwner() || (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'message', 'updatedAt'])));
+      allow delete: if isValidId(supportId) && isSystemOwner();
+    }
+
+    // System Backups Metadata
+    match /systemBackups/{backupId} {
+      allow get: if isValidId(backupId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(backupId)
+        && isAdmin()
+        && isValidSystemBackup(incoming())
+        && incoming().id == backupId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

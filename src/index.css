@@ -1,0 +1,258 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html, body {
+    font-family: var(--font-sans);
+    background-color: #14191C;
+    color: #f8fafc;
+    overscroll-behavior-y: contain;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  input:-webkit-autofill:active {
+    -webkit-box-shadow: 0 0 0 1000px #0E1316 inset !important;
+    -webkit-text-fill-color: #f8fafc !important;
+    caret-color: #f8fafc !important;
+    transition: background-color 5000s ease-in-out 0s;
+  }
+}
+
+.nexaplay-system-bg {
+  background-color: #14191C;
+  background-image: none;
+}
+
+/* Custom thin broadcast scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #14191C;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 168, 89, 0.3);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 168, 89, 0.5);
+}
+
+/* Print Layout Stylesheet */
+.print-only-block {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: auto;
+    margin: 10mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #090d0b !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .nexaplay-system-bg {
+    background: #ffffff !important;
+    background-image: none !important;
+  }
+
+  .print-only-block {
+    display: block !important;
+  }
+
+  .print-only-sheet {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 auto !important;
+    box-shadow: none !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .print-card-cr80 {
+    width: 85.6mm !important;
+    min-height: 54mm !important;
+    max-width: 85.6mm !important;
+    margin: 0 auto !important;
+    box-shadow: none !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .print-card-pocket {
+    width: 105mm !important;
+    max-width: 105mm !important;
+    margin: 0 auto !important;
+    box-shadow: none !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}
+
+@keyframes kenoChamberEmerge {
+  0% {
+    opacity: 0.15;
+    transform: scale(0.32) rotate(-14deg);
+  }
+  38% {
+    opacity: 1;
+    transform: scale(1.1) rotate(3deg);
+  }
+  72% {
+    opacity: 1;
+    transform: scale(1.03) rotate(-1.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes kenoFirstBallBurst {
+  0% {
+    opacity: 0.15;
+    transform: scale(0.3) rotate(-18deg);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.14) rotate(4deg);
+  }
+  75% {
+    opacity: 1;
+    transform: scale(1.04) rotate(-1.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes kenoPocketSettle {
+  0% {
+    transform: scale(1.12);
+    box-shadow: 0 0 16px rgba(52, 211, 153, 0.78);
+  }
+  65% {
+    transform: scale(0.95);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes kenoChamberSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes kenoAmbientFloatA {
+  0%, 100% {
+    transform: translate(-18px, 12px) scale(0.92);
+  }
+  50% {
+    transform: translate(16px, -14px) scale(1.05);
+  }
+}
+
+@keyframes kenoAmbientFloatB {
+  0%, 100% {
+    transform: translate(16px, -10px) scale(1.04);
+  }
+  50% {
+    transform: translate(-16px, 14px) scale(0.9);
+  }
+}
+
+@keyframes kenoSuuraaReveal {
+  0% {
+    opacity: 0;
+    transform: scale(0.92) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes kenoRingFill {
+  0% {
+    stroke-dashoffset: 346;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.keno-ring-fill {
+  animation: kenoRingFill 1.94s linear forwards;
+}
+
+.keno-ball-emerge {
+  animation: kenoChamberEmerge 0.78s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.keno-first-ball-burst {
+  animation: kenoFirstBallBurst 0.78s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.keno-pocket-settle {
+  animation: kenoPocketSettle 0.24s ease-out forwards;
+}
+
+.keno-chamber-spin {
+  animation: kenoChamberSpin 14s linear infinite;
+}
+
+.keno-ambient-float-a {
+  animation: kenoAmbientFloatA 3.2s ease-in-out infinite;
+}
+
+.keno-ambient-float-b {
+  animation: kenoAmbientFloatB 2.7s ease-in-out infinite;
+}
+
+.keno-suuraa-reveal {
+  animation: kenoSuuraaReveal 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

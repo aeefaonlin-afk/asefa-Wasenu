@@ -1,0 +1,436 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Non-PII user account record for platform members, administrators, and system owners.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userCode": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["user", "admin", "owner"] },
+        "status": { "type": "string", "enum": ["active", "suspended", "pending"] },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ticketsCount": { "type": "integer" },
+        "rewardBalance": { "type": "integer" },
+        "totalWinningsCards": { "type": "integer" },
+        "entryLinkType": { "type": "string", "enum": ["play", "tv", "broadcast", "store", "direct"] },
+        "entryLinkClientId": { "type": "string", "maxLength": 64 },
+        "lastLinkSeenAt": { "type": "string", "maxLength": 64 },
+        "registeredAt": { "type": "string", "format": "date-time" },
+        "lastActiveAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "userCode", "username", "displayName", "role", "status", "clientId", "registeredAt", "lastActiveAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII record containing email and contact notes.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "RoleGrant": {
+      "title": "RoleGrant",
+      "description": "Authoritative RBAC role grant document for administrators and system owners.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["admin", "owner"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedBy", "role", "createdAt"]
+    },
+    "ClientPlatform": {
+      "title": "ClientPlatform",
+      "description": "Client venue or platform installation managed by the System Owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "region": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "brandName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "accentHex": { "type": "string", "maxLength": 16 },
+        "status": { "type": "string", "enum": ["active", "maintenance", "suspended"] },
+        "adminEmail": { "type": "string", "maxLength": 160 },
+        "adminUid": { "type": "string", "maxLength": 128 },
+        "softwareVersion": { "type": "string", "maxLength": 32 },
+        "cardBalance": { "type": "integer" },
+        "totalCardsLoaded": { "type": "integer" },
+        "totalCardsUsed": { "type": "integer" },
+        "totalCashPaid": { "type": "integer" },
+        "cardRatePerEtb": { "type": "integer" },
+        "commissionRatePercent": { "type": "integer" },
+        "lastVoidedTicketId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "region", "brandName", "status", "softwareVersion", "createdAt", "updatedAt"]
+    },
+    "WalletTopup": {
+      "title": "WalletTopup",
+      "description": "Immutable ledger record of card credits loaded into a sub-tenant wallet after payment.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "cashPaidEtb": { "type": "integer" },
+        "cardsAdded": { "type": "integer" },
+        "ratePerEtb": { "type": "integer" },
+        "previousBalance": { "type": "integer" },
+        "newBalance": { "type": "integer" },
+        "note": { "type": "string", "maxLength": 200 },
+        "loadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "loadedByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "clientId", "clientName", "cashPaidEtb", "cardsAdded", "ratePerEtb", "previousBalance", "newBalance", "loadedByUid", "loadedByName", "createdAt"]
+    },
+    "PublicBetFeedItem": {
+      "title": "PublicBetFeedItem",
+      "description": "Non-PII live ticket activity item displayed in the All feed on the 1-80 player board.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drawId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "drawCode": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "maskedPlayer": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "selectedNumbers": { "type": "array" },
+        "stakeCards": { "type": "integer" },
+        "status": { "type": "string", "enum": ["Waiting", "Evaluated", "Voided"] },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "drawId", "drawCode", "clientId", "maskedPlayer", "selectedNumbers", "stakeCards", "status", "visibility", "createdAt"]
+    },
+    "SoftwareLicense": {
+      "title": "SoftwareLicense",
+      "description": "Software license, activation status, and expiration record for a client installation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "clientName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "licenseKey": { "type": "string", "minLength": 8, "maxLength": 64 },
+        "softwareVersion": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "activationStatus": { "type": "string", "enum": ["active", "expired", "revoked", "trial"] },
+        "maxTerminals": { "type": "integer" },
+        "issuedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "clientId", "clientName", "licenseKey", "softwareVersion", "activationStatus", "maxTerminals", "issuedAt", "expiresAt", "updatedAt"]
+    },
+    "DrawRecord": {
+      "title": "DrawRecord",
+      "description": "Entertainment number-draw session (1-80 pool, up to 20 unique drawn numbers).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "drawCode": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "status": { "type": "string", "enum": ["scheduled", "live", "completed", "cancelled"] },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "scheduledAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string" },
+        "drawnNumbers": { "type": "array" },
+        "bonusNumber": { "type": "integer" },
+        "countdownSeconds": { "type": "integer" },
+        "totalTickets": { "type": "integer" },
+        "matchedOutcomes": { "type": "integer" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "drawCode", "clientId", "title", "status", "visibility", "scheduledAt", "drawnNumbers", "countdownSeconds", "totalTickets", "matchedOutcomes", "createdBy", "createdAt", "updatedAt"]
+    },
+    "DrawSchedule": {
+      "title": "DrawSchedule",
+      "description": "Recurring or one-off draw schedule managed by system owners.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "drawCodePrefix": { "type": "string", "minLength": 2, "maxLength": 20 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scheduleType": { "type": "string", "enum": ["one_off", "recurring"] },
+        "recurrenceFrequency": { "type": "string", "enum": ["none", "interval", "daily", "weekly"] },
+        "intervalMinutes": { "type": "integer" },
+        "daysOfWeek": { "type": "array" },
+        "timeOfDay": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "scheduledDateTime": { "type": "string", "format": "date-time" },
+        "nextRunAt": { "type": "string", "format": "date-time" },
+        "countdownSeconds": { "type": "integer" },
+        "autoLaunch": { "type": "boolean" },
+        "isEnabled": { "type": "boolean" },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "lastTriggeredAt": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "drawCodePrefix",
+        "clientId",
+        "scheduleType",
+        "recurrenceFrequency",
+        "intervalMinutes",
+        "daysOfWeek",
+        "timeOfDay",
+        "scheduledDateTime",
+        "nextRunAt",
+        "countdownSeconds",
+        "autoLaunch",
+        "isEnabled",
+        "visibility",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DrawResult": {
+      "title": "DrawResult",
+      "description": "Verified official result record for a completed draw.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "drawId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "drawCode": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "drawnNumbers": { "type": "array" },
+        "bonusNumber": { "type": "integer" },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "verifiedByName": { "type": "string", "maxLength": 80 },
+        "outcomeSummary": { "type": "string", "maxLength": 240 },
+        "matchedTicketsCount": { "type": "integer" },
+        "topMatchTier": { "type": "string", "maxLength": 60 },
+        "totalPayoutCards": { "type": "integer" },
+        "serverValidationHash": { "type": "string", "maxLength": 128 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "recordedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "drawId", "drawCode", "clientId", "drawnNumbers", "verifiedByUid", "verifiedByName", "outcomeSummary", "matchedTicketsCount", "topMatchTier", "visibility", "recordedAt"]
+    },
+    "DigitalTicket": {
+      "title": "DigitalTicket",
+      "description": "Entertainment digital ticket with 1-80 selections and QR verification payload.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ticketCode": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "drawId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "drawCode": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "selectedNumbers": { "type": "array" },
+        "spotCount": { "type": "integer" },
+        "stakeCards": { "type": "integer" },
+        "fundingSource": { "type": "string", "enum": ["user", "client"] },
+        "matchedNumbers": { "type": "array" },
+        "matchCount": { "type": "integer" },
+        "outcomeLabel": { "type": "string", "maxLength": 64 },
+        "payoutMultiplier": { "type": "number" },
+        "payoutCards": { "type": "integer" },
+        "validatedByServer": { "type": "boolean" },
+        "validationHash": { "type": "string", "maxLength": 128 },
+        "autoCredited": { "type": "boolean" },
+        "redeemed": { "type": "boolean" },
+        "redeemedAt": { "type": "string", "maxLength": 64 },
+        "redeemedByUid": { "type": "string", "maxLength": 128 },
+        "redeemedByName": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "evaluated", "voided"] },
+        "qrPayload": { "type": "string", "maxLength": 256 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ticketCode", "userId", "username", "drawId", "drawCode", "clientId", "selectedNumbers", "spotCount", "matchedNumbers", "matchCount", "outcomeLabel", "status", "qrPayload", "createdAt", "updatedAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "System, draw, and account notification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "scope": { "type": "string", "enum": ["user", "broadcast", "admin"] },
+        "category": { "type": "string", "enum": ["draw", "ticket", "system", "license"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 320 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "scope", "category", "title", "message", "isRead", "createdAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Immutable audit trail for draw events, ticket issues, and security actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "actorRole": { "type": "string", "enum": ["user", "admin", "owner"] },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["auth", "draw", "ticket", "wallet", "user", "admin", "owner", "settings", "backup"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorName", "actorRole", "action", "category", "targetId", "details", "createdAt"]
+    },
+    "PlatformSetting": {
+      "title": "PlatformSetting",
+      "description": "Platform, TV display, sound, branding, and update configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "scope": { "type": "string", "enum": ["public", "admin"] },
+        "brandName": { "type": "string", "maxLength": 80 },
+        "tagline": { "type": "string", "maxLength": 140 },
+        "logoVariant": { "type": "string", "enum": ["hexagon", "diamond", "ring"] },
+        "accentColor": { "type": "string", "maxLength": 24 },
+        "goldColor": { "type": "string", "maxLength": 24 },
+        "cardThemeId": { "type": "string", "enum": ["emerald", "gold", "sapphire", "ruby", "violet", "aurora", "obsidian", "royal_spectrum", "coral_gold", "cyan_aurora", "crimson_royal", "neon_jade"] },
+        "requireLinkApproval": { "type": "boolean" },
+        "soundEnabled": { "type": "boolean" },
+        "chimeVolume": { "type": "integer" },
+        "tvGridSize": { "type": "integer" },
+        "autoAdvanceSeconds": { "type": "integer" },
+        "showTicker": { "type": "boolean" },
+        "autoPrintTicket": { "type": "boolean" },
+        "adminPinHash": { "type": "string", "minLength": 64, "maxLength": 128 },
+        "softwareVersion": { "type": "string", "maxLength": 32 },
+        "releaseChannel": { "type": "string", "maxLength": 32 },
+        "maintenanceMode": { "type": "boolean" },
+        "paymentAccountName": { "type": "string", "maxLength": 100 },
+        "paymentAccountNumber": { "type": "string", "maxLength": 80 },
+        "paymentAwashName": { "type": "string", "maxLength": 100 },
+        "paymentAwashNumber": { "type": "string", "maxLength": 80 },
+        "paymentTelebirrName": { "type": "string", "maxLength": 100 },
+        "paymentTelebirrNumber": { "type": "string", "maxLength": 80 },
+        "paymentInstructions": { "type": "string", "maxLength": 240 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "scope", "updatedBy", "updatedAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Client platform support and maintenance request.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "submittedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "submittedByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 800 },
+        "priority": { "type": "string", "enum": ["low", "normal", "high", "critical"] },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "clientId", "clientName", "submittedByUid", "submittedByName", "subject", "message", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "SystemBackup": {
+      "title": "SystemBackup",
+      "description": "Snapshot metadata for backup and recovery auditing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "recordCount": { "type": "integer" },
+        "checksum": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "createdByUid", "createdByName", "summary", "recordCount", "checksum", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public non-PII user profiles."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII records (email, phone, notes) restricted to owner/admin/system owner."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/RoleGrant" },
+      "description": "Authoritative administrator role grants."
+    },
+    "/owners/{uid}": {
+      "schema": { "$ref": "#/entities/RoleGrant" },
+      "description": "Authoritative system owner role grants."
+    },
+    "/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/ClientPlatform" },
+      "description": "Client platform installations, card wallet balances, and commission rates managed by system owners."
+    },
+    "/walletTopups/{topupId}": {
+      "schema": { "$ref": "#/entities/WalletTopup" },
+      "description": "Immutable card top-up ledger for sub-tenant buyer accounts."
+    },
+    "/publicBetFeed/{feedId}": {
+      "schema": { "$ref": "#/entities/PublicBetFeedItem" },
+      "description": "Non-PII anonymized live bet feed for the 1-80 player view."
+    },
+    "/licenses/{licenseId}": {
+      "schema": { "$ref": "#/entities/SoftwareLicense" },
+      "description": "Software license and activation records."
+    },
+    "/draws/{drawId}": {
+      "schema": { "$ref": "#/entities/DrawRecord" },
+      "description": "Scheduled, live, and completed number-draw sessions."
+    },
+    "/drawSchedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/DrawSchedule" },
+      "description": "Recurring and one-off draw schedules configured by system owners."
+    },
+    "/results/{resultId}": {
+      "schema": { "$ref": "#/entities/DrawResult" },
+      "description": "Official draw verification results."
+    },
+    "/tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/DigitalTicket" },
+      "description": "Digital entertainment tickets and evaluation outcomes."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "User and broadcast notifications."
+    },
+    "/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Immutable security and operational audit logs."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSetting" },
+      "description": "Platform configuration, TV settings, and branding."
+    },
+    "/supportTickets/{supportId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Client support and software update inquiries."
+    },
+    "/systemBackups/{backupId}": {
+      "schema": { "$ref": "#/entities/SystemBackup" },
+      "description": "Backup and recovery audit snapshots."
+    }
+  }
+}

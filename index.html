@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
+    <title>NexaPlayKeno — Live 1–80 Digital Draw</title>
+    <meta name="description" content="NexaPlayKeno is a live synchronized 1–80 digital draw platform for players, hall TVs, and branches." />
+    <meta property="og:title" content="NexaPlayKeno — Live 1–80 Digital Draw" />
+    <meta property="og:description" content="NexaPlayKeno is a live synchronized 1–80 digital draw platform for players, hall TVs, and branches." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+    />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
+  </head>
+  <body class="bg-[#14191C] text-slate-50 antialiased selection:bg-emerald-500/30 selection:text-emerald-200" style="background-color:#14191C;color:#f8fafc;margin:0;min-height:100vh;">
+    <div id="root">
+      <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#14191C;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;padding:24px;">
+        <div style="text-align:center;">
+          <div style="font-size:24px;font-weight:800;font-style:italic;letter-spacing:0.04em;">
+            <span style="color:#ffffff;">NexaPlay</span><span style="color:#00A859;">Keno</span>
+          </div>
+          <div id="nxp-boot-fallback" style="display:none;margin-top:16px;">
+            <p id="nxp-boot-msg" style="font-size:12px;color:#94a3b8;margin:0 0 12px 0;">Connection is slow. Tap reload to open.</p>
+            <button id="nxp-boot-reload" type="button" style="background:#00A859;color:#ffffff;border:none;border-radius:8px;padding:10px 20px;font-size:13px;font-weight:700;cursor:pointer;">Reload</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var reloadBtn = document.getElementById('nxp-boot-reload');
+        if (reloadBtn) {
+          reloadBtn.addEventListener('click', function () {
+            try {
+              var u = new window.URL(window.location.href);
+              u.searchParams.set('_r', String(Date.now()));
+              window.location.replace(u.toString());
+            } catch (_err) {
+              window.location.reload();
+            }
+          });
+        }
+        function showBootFallback(msg) {
+          if (window.__nxpMounted) return;
+          var box = document.getElementById('nxp-boot-fallback');
+          var txt = document.getElementById('nxp-boot-msg');
+          if (txt && msg) txt.textContent = msg;
+          if (box) box.style.display = 'block';
+        }
+        window.addEventListener('error', function (e) {
+          if (!window.__nxpMounted && e && e.message && e.message !== 'Script error.' && e.message.toLowerCase().indexOf('websocket') === -1) {
+            showBootFallback(e.message);
+          }
+        });
+        window.setTimeout(function () {
+          showBootFallback();
+        }, 25000);
+      })();
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
