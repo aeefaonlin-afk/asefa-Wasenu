@@ -394,6 +394,7 @@ export async function syncUserOnSignIn(
   let resolvedRole: UserRole = 'user';
   const normalizedEmail = email.toLowerCase();
 
+  let readCompleted = false;
   try {
     const readInitialDocs = () =>
       Promise.all([
@@ -406,16 +407,22 @@ export async function syncUserOnSignIn(
       ]);
 
     let initialResults;
-    try {
-      initialResults = await readInitialDocs();
-    } catch (readErr) {
-      if (!isFirestoreTransientError(readErr)) throw readErr;
-      if (isFirestoreOfflineError(readErr)) {
-        await ensureFirestoreOnline();
+    let lastReadErr: unknown;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        initialResults = await readInitialDocs();
+        lastReadErr = undefined;
+        break;
+      } catch (readErr) {
+        lastReadErr = readErr;
+        if (!isFirestoreTransientError(readErr) || attempt === 2) break;
+        await new Promise((resolve) => window.setTimeout(resolve, 1500 * (attempt + 1)));
       }
-      await new Promise((resolve) => window.setTimeout(resolve, 900));
-      initialResults = await readInitialDocs();
     }
+    if (!initialResults) {
+      throw lastReadErr;
+    }
+    readCompleted = true;
     const [ownerSnap, adminSnap, existingSnap, settingsSnap] = initialResults;
 
     if (normalizedEmail === BOOTSTRAPPED_OWNER_EMAIL) {
@@ -608,7 +615,14 @@ export async function syncUserOnSignIn(
       };
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+    if (isFirestoreOfflineError(error)) {
+      throw error;
+    }
+    handleFirestoreError(
+      error,
+      readCompleted ? OperationType.WRITE : OperationType.GET,
+      `users/${uid}`
+    );
   }
 }
 

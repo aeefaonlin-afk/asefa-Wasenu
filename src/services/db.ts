@@ -5,7 +5,6 @@ import {
   collection,
   deleteDoc,
   doc,
-  enableNetwork,
   getDoc,
   getDocFromServer,
   getDocs,
@@ -115,20 +114,11 @@ export function isFirestoreTransientError(error: unknown): boolean {
   );
 }
 
-let lastNetworkEnableAt = 0;
-let networkEnablePromise: Promise<void> | null = null;
-
+// Intentionally a no-op: we never call disableNetwork(), and calling enableNetwork()
+// while snapshot listeners are reconnecting triggers Firestore SDK WatchChangeAggregator
+// assertion failures (ID: ca9 / b815). Firestore handles reconnection natively.
 export async function ensureFirestoreOnline(): Promise<void> {
-  const now = Date.now();
-  if (networkEnablePromise) return networkEnablePromise;
-  if (now - lastNetworkEnableAt < 15_000) return;
-  lastNetworkEnableAt = now;
-  networkEnablePromise = enableNetwork(db)
-    .catch(() => undefined)
-    .finally(() => {
-      networkEnablePromise = null;
-    });
-  return networkEnablePromise;
+  return Promise.resolve();
 }
 
 export enum OperationType {
@@ -194,8 +184,7 @@ export async function testConnection(): Promise<boolean> {
   } catch (error) {
     if (isFirestoreOfflineError(error)) {
       try {
-        await ensureFirestoreOnline();
-        await new Promise((resolve) => setTimeout(resolve, 900));
+        await new Promise((resolve) => setTimeout(resolve, 1500));
         await getDocFromServer(doc(db, 'test', 'connection'));
         return true;
       } catch (retryError) {

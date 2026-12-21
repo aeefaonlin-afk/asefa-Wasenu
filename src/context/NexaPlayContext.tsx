@@ -6,9 +6,8 @@ import {
   Timestamp,
   collection,
   doc,
-  getDocFromServer,
+  getDoc,
   getDocs,
-  getDocsFromServer,
   limit,
   onSnapshot,
   orderBy,
@@ -21,9 +20,7 @@ import {
   BOOTSTRAPPED_OWNER_EMAIL,
   OperationType,
   db,
-  ensureFirestoreOnline,
   handleFirestoreError,
-  isFirestoreOfflineError,
   isFirestoreTransientError,
 } from '../services/db';
 import { DEFAULT_ADMIN_PIN_HASH } from '../lib/adminLock';
@@ -231,11 +228,11 @@ async function getDocsWithFallback<T>(
   maxItems: number
 ): Promise<T[]> {
   try {
-    const snap = await getDocsFromServer(primaryQuery);
+    const snap = await getDocs(primaryQuery);
     return snap.docs.map((d) => d.data() as T);
   } catch (err) {
     if (fallbackQuery && isMissingIndexError(err)) {
-      const fbSnap = await getDocsFromServer(fallbackQuery).catch(() => getDocs(fallbackQuery));
+      const fbSnap = await getDocs(fallbackQuery);
       return sortAndTrimDocs<T>(
         fbSnap.docs.map((d) => d.data()),
         sortField,
@@ -270,22 +267,19 @@ function subscribeDocWithRecovery<T extends DocumentData>(options: {
       },
       (err) => {
         if (disposed) return;
-        if (isFirestoreTransientError(err) && transientRetries < 3) {
+        if (isFirestoreTransientError(err) && transientRetries < 2) {
           transientRetries += 1;
           const oldUnsub = activeUnsub;
           activeUnsub = null;
-          if (isFirestoreOfflineError(err)) {
-            void ensureFirestoreOnline();
-          }
-          const backoffMs = 350 * transientRetries + Math.floor(Math.random() * 250);
-          retryTimerId = window.setTimeout(() => {
-            if (oldUnsub) {
-              try {
-                oldUnsub();
-              } catch {
-                // Ignore listener cleanup errors
-              }
+          if (oldUnsub) {
+            try {
+              oldUnsub();
+            } catch {
+              // Ignore listener cleanup errors
             }
+          }
+          const backoffMs = 2000 * transientRetries + Math.floor(Math.random() * 400);
+          retryTimerId = window.setTimeout(() => {
             attach();
           }, backoffMs);
           return;
@@ -377,22 +371,19 @@ function subscribeQueryWithFallback<T>(options: {
           }, 0);
           return;
         }
-        if (isFirestoreTransientError(err) && transientRetries < 3) {
+        if (isFirestoreTransientError(err) && transientRetries < 2) {
           transientRetries += 1;
           const oldUnsub = activeUnsub;
           activeUnsub = null;
-          if (isFirestoreOfflineError(err)) {
-            void ensureFirestoreOnline();
-          }
-          const backoffMs = 350 * transientRetries + Math.floor(Math.random() * 250);
-          timerId = window.setTimeout(() => {
-            if (oldUnsub) {
-              try {
-                oldUnsub();
-              } catch {
-                // Ignore listener cleanup errors
-              }
+          if (oldUnsub) {
+            try {
+              oldUnsub();
+            } catch {
+              // Ignore listener cleanup errors
             }
+          }
+          const backoffMs = 2000 * transientRetries + Math.floor(Math.random() * 400);
+          timerId = window.setTimeout(() => {
             attachQuery(usingFallback && fallbackQuery ? fallbackQuery : primaryQuery, usingFallback);
           }, backoffMs);
           return;
@@ -807,7 +798,7 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
     if (!firebaseUser) return;
 
     void refreshProfile().catch(() => undefined);
-    void getDocFromServer(doc(db, 'users', firebaseUser.uid))
+    void getDoc(doc(db, 'users', firebaseUser.uid))
       .then((snap) => {
         if (snap.exists()) {
           setOwnLiveProfile(snap.data() as UserProfile);
@@ -815,7 +806,7 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
       })
       .catch(() => undefined);
 
-    void getDocFromServer(doc(db, 'settings', 'platform'))
+    void getDoc(doc(db, 'settings', 'platform'))
       .then((snap) => {
         if (snap.exists()) {
           const raw = snap.data() as Partial<PlatformSetting>;
@@ -829,7 +820,7 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
       })
       .catch(() => undefined);
 
-    void getDocsFromServer(
+    void getDocs(
       query(collection(db, 'clients'), where('status', 'in', ['active', 'maintenance', 'suspended']))
     )
       .then((snap) =>
@@ -1072,9 +1063,6 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
       path: string
     ) => {
       if (isFirestoreTransientError(error)) {
-        if (isFirestoreOfflineError(error)) {
-          void ensureFirestoreOnline();
-        }
         setDataLoading(false);
         return;
       }
@@ -1204,9 +1192,6 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
 
     const safeErr = (operationType: OperationType, path: string) => (error: unknown) => {
       if (isFirestoreTransientError(error)) {
-        if (isFirestoreOfflineError(error)) {
-          void ensureFirestoreOnline();
-        }
         return;
       }
       try {
@@ -1381,9 +1366,6 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
     const unsubs: (() => void)[] = [];
     const safeErr = (operationType: OperationType, path: string) => (error: unknown) => {
       if (isFirestoreTransientError(error)) {
-        if (isFirestoreOfflineError(error)) {
-          void ensureFirestoreOnline();
-        }
         return;
       }
       try {
@@ -1530,9 +1512,6 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
 
     const safeErr = (operationType: OperationType, path: string) => (error: unknown) => {
       if (isFirestoreTransientError(error)) {
-        if (isFirestoreOfflineError(error)) {
-          void ensureFirestoreOnline();
-        }
         return;
       }
       try {

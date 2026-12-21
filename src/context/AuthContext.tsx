@@ -23,7 +23,6 @@ import {
   BOOTSTRAPPED_OWNER_EMAIL,
   auth,
   authPersistenceReady,
-  ensureFirestoreOnline,
   getUserById,
   googleAuthProvider,
   isFirestoreOfflineError,
@@ -193,10 +192,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       );
     } catch (syncErr) {
       if (!isFirestoreTransientError(syncErr)) throw syncErr;
-      if (isFirestoreOfflineError(syncErr)) {
-        await ensureFirestoreOnline();
-      }
-      await new Promise((resolve) => window.setTimeout(resolve, 1200));
+      await new Promise((resolve) => window.setTimeout(resolve, 1500));
       syncResult = await syncUserOnSignIn(
         currentUser.uid,
         email,
@@ -314,7 +310,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const handleOnline = () => {
       const current = auth.currentUser;
       if (current) {
-        void ensureFirestoreOnline().then(() => synchronizeUser(current)).catch(() => undefined);
+        void synchronizeUser(current).catch(() => undefined);
       }
     };
     window.addEventListener('online', handleOnline);
