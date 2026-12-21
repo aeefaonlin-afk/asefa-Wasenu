@@ -41,7 +41,10 @@ function createFirestoreClient(): Firestore {
 
 export const db = createFirestoreClient();
 export const auth = getAuth(app);
-void setPersistence(auth, browserLocalPersistence).catch(() => undefined);
+export const authPersistenceReady: Promise<void> = setPersistence(
+  auth,
+  browserLocalPersistence
+).catch(() => undefined);
 export const googleAuthProvider = new GoogleAuthProvider();
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 

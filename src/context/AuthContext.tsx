@@ -12,15 +12,17 @@ import {
 } from 'firebase/auth';
 import {
   extractPhoneFromAuthEmail,
+  formatEthiopianLocalPhone,
   formatPhoneDisplay,
   isSyntheticPhoneEmail,
-  isValidPhoneNumber,
-  normalizePhoneDigits,
   phoneToAuthEmail,
+  validateAccountPassword,
+  validateEthiopianPhone,
 } from '../lib/phoneAuth';
 import {
   BOOTSTRAPPED_OWNER_EMAIL,
   auth,
+  authPersistenceReady,
   ensureFirestoreOnline,
   getUserById,
   googleAuthProvider,
@@ -61,9 +63,9 @@ const LAST_PHONE_STORAGE_KEY = 'nxp_last_phone_v1';
 
 function saveRememberedPhone(rawPhone: string): void {
   try {
-    const cleaned = rawPhone.replace(/[^0-9+]/g, '').slice(0, 20);
-    if (cleaned.length >= 7) {
-      window.localStorage.setItem(LAST_PHONE_STORAGE_KEY, cleaned);
+    const local = formatEthiopianLocalPhone(rawPhone);
+    if (/^0[79]\d{8}$/.test(local)) {
+      window.localStorage.setItem(LAST_PHONE_STORAGE_KEY, local);
     }
   } catch {
     // Ignore storage unavailability
@@ -412,24 +414,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signInWithPhonePassword = useCallback(async (phone: string, password: string) => {
     setAuthError(null);
     setAuthErrorCode(null);
-    if (!isValidPhoneNumber(phone)) {
-      setAuthError('Enter a valid phone number (e.g. 0911223344).');
+    const phoneCheck = validateEthiopianPhone(phone);
+    if (!phoneCheck.valid) {
+      setAuthError(phoneCheck.error || 'Enter a valid Ethiopian phone number (09... or 07...).');
       return;
     }
-    if (!password || password.length < 6) {
-      setAuthError('Password must be at least 6 characters.');
+    const pwdCheck = validateAccountPassword(password, 'login');
+    if (!pwdCheck.valid) {
+      setAuthError(pwdCheck.error || 'Password must be at least 6 characters.');
       return;
     }
     setAuthLoading(true);
     try {
+      await authPersistenceReady;
       try {
         sessionStorage.removeItem('nxp_auth_logged_uid');
       } catch {
         // Ignore restricted storage
       }
-      const digits = normalizePhoneDigits(phone);
-      saveRememberedPhone(phone.trim());
-      await signInWithEmailAndPassword(auth, phoneToAuthEmail(digits), password);
+      saveRememberedPhone(phoneCheck.localFormat);
+      await signInWithEmailAndPassword(auth, phoneToAuthEmail(phoneCheck.canonicalDigits), password);
     } catch (err) {
       const mapped = mapPhoneAuthError(err);
       setAuthErrorCode(mapped.code || null);
@@ -442,28 +446,57 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const registerWithPhonePassword = useCallback(async (phone: string, password: string) => {
     setAuthError(null);
     setAuthErrorCode(null);
-    if (!isValidPhoneNumber(phone)) {
-      setAuthError('Enter a valid phone number (e.g. 0911223344).');
+    const phoneCheck = validateEthiopianPhone(phone);
+    if (!phoneCheck.valid) {
+      setAuthError(phoneCheck.error || 'Enter a valid Ethiopian phone number (09... or 07...).');
       return;
     }
-    if (!password || password.length < 6) {
-      setAuthError('Password must be at least 6 characters.');
+    const pwdCheck = validateAccountPassword(password, 'register');
+    if (!pwdCheck.valid) {
+      setAuthError(pwdCheck.error || 'Choose a stronger password (min 6 characters).');
       return;
     }
     setAuthLoading(true);
     try {
+      await authPersistenceReady;
       try {
         sessionStorage.removeItem('nxp_auth_logged_uid');
       } catch {
         // Ignore restricted storage
       }
-      const digits = normalizePhoneDigits(phone);
-      saveRememberedPhone(phone.trim());
-      const cred = await createUserWithEmailAndPassword(auth, phoneToAuthEmail(digits), password);
-      if (cred.user && isSyntheticPhoneEmail(cred.user.email)) {
-        await updateProfile(cred.user, {
-          displayName: formatPhoneDisplay(digits),
-        }).catch(() => undefined);
+      saveRememberedPhone(phoneCheck.localFormat);
+      const authEmail = phoneToAuthEmail(phoneCheck.canonicalDigits);
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, authEmail, password);
+        if (cred.user && isSyntheticPhoneEmail(cred.user.email)) {
+          await updateProfile(cred.user, {
+            displayName: formatPhoneDisplay(phoneCheck.canonicalDigits),
+          }).catch(() => undefined);
+        }
+      } catch (createErr) {
+        if (extractAuthCode(createErr) === 'auth/email-already-in-use') {
+          try {
+            await signInWithEmailAndPassword(auth, authEmail, password);
+            return;
+          } catch (signInErr) {
+            const signInCode = extractAuthCode(signInErr);
+            if (
+              signInCode === 'auth/invalid-credential' ||
+              signInCode === 'auth/wrong-password'
+            ) {
+              setAuthErrorCode('auth/email-already-in-use-wrong-password');
+              setAuthError(
+                'This phone number already has an account, and the password does not match. Enter your correct password to sign in.'
+              );
+              return;
+            }
+            const mappedSignIn = mapPhoneAuthError(signInErr);
+            setAuthErrorCode(mappedSignIn.code || null);
+            setAuthError(mappedSignIn.message);
+            return;
+          }
+        }
+        throw createErr;
       }
     } catch (err) {
       const mapped = mapPhoneAuthError(err);

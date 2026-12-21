@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, ExternalLink, Eye, EyeOff, Lock, Phone, RefreshCw } from 'lucide-react';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { useNexaPlay } from '../context/NexaPlayContext';
+import { validateAccountPassword, validateEthiopianPhone } from '../lib/phoneAuth';
 
 const LAST_PHONE_STORAGE_KEY = 'nxp_last_phone_v1';
 const FIREBASE_AUTH_PROVIDERS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
@@ -63,6 +64,11 @@ export function AuthGate() {
     clearAuthError();
   };
 
+  const phoneCheck = useMemo(() => validateEthiopianPhone(phone), [phone]);
+  const pwdCheck = useMemo(() => validateAccountPassword(password, mode), [password, mode]);
+  const showPhoneHint = phone.trim().length > 0 && !phoneCheck.valid;
+  const showPwdHint = password.length > 0 && !pwdCheck.valid;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (mode === 'register') {
@@ -74,6 +80,12 @@ export function AuthGate() {
 
   const isEmailPasswordDisabled = authErrorCode === 'auth/operation-not-allowed';
   const isAlreadyRegistered = authErrorCode === 'auth/email-already-in-use';
+
+  useEffect(() => {
+    if (authErrorCode === 'auth/email-already-in-use-wrong-password') {
+      setMode('login');
+    }
+  }, [authErrorCode]);
 
   return (
     <div className="min-h-screen bg-[#14191C] text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6">
@@ -150,10 +162,25 @@ export function AuthGate() {
                     if (authError) clearAuthError();
                     setPhone(e.target.value);
                   }}
-                  placeholder="0911223344"
-                  className="w-full h-11 rounded-xl bg-[#0E1316] border border-white/15 pl-10 pr-4 text-sm font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A859]"
+                  placeholder="09XX XXX XXX"
+                  className={`w-full h-11 rounded-xl bg-[#0E1316] border pl-10 pr-4 text-sm font-mono text-white placeholder:text-slate-500 focus:outline-none ${
+                    showPhoneHint
+                      ? 'border-red-500/70 focus:border-red-400'
+                      : phoneCheck.valid
+                        ? 'border-[#00A859]/70 focus:border-[#00A859]'
+                        : 'border-white/15 focus:border-[#00A859]'
+                  }`}
                 />
               </div>
+              {showPhoneHint ? (
+                <p className="text-[11px] text-red-300 px-1">{phoneCheck.error}</p>
+              ) : (
+                <p className="text-[11px] text-slate-400 px-1">
+                  Ethiopian mobile: <span className="font-mono text-slate-300">09...</span>,{' '}
+                  <span className="font-mono text-slate-300">07...</span>, or{' '}
+                  <span className="font-mono text-slate-300">+251...</span>
+                </p>
+              )}
             </div>
 
             <div className="space-y-1.5">
@@ -169,13 +196,20 @@ export function AuthGate() {
                   autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                   required
                   minLength={6}
+                  maxLength={64}
                   value={password}
                   onChange={(e) => {
                     if (authError) clearAuthError();
                     setPassword(e.target.value);
                   }}
-                  placeholder="Min 6 characters"
-                  className="w-full h-11 rounded-xl bg-[#0E1316] border border-white/15 pl-10 pr-11 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00A859]"
+                  placeholder={mode === 'register' ? 'Strong password (min 6 chars)' : 'Your password'}
+                  className={`w-full h-11 rounded-xl bg-[#0E1316] border pl-10 pr-11 text-sm text-white placeholder:text-slate-500 focus:outline-none ${
+                    showPwdHint
+                      ? 'border-red-500/70 focus:border-red-400'
+                      : pwdCheck.valid
+                        ? 'border-[#00A859]/70 focus:border-[#00A859]'
+                        : 'border-white/15 focus:border-[#00A859]'
+                  }`}
                 />
                 <button
                   type="button"
@@ -186,6 +220,9 @@ export function AuthGate() {
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+              {showPwdHint && (
+                <p className="text-[11px] text-red-300 px-1">{pwdCheck.error}</p>
+              )}
             </div>
 
             {authError && (

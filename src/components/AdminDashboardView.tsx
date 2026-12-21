@@ -29,7 +29,6 @@ import {
   FileDown,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import firebaseConfig from '../../firebase-applet-config.json';
 import { useNexaPlay } from '../context/NexaPlayContext';
 import { hashAdminPin, verifyAdminPin } from '../lib/adminLock';
 import { downloadHall1to80Pdf } from '../lib/hallSlipPdf';
@@ -38,14 +37,10 @@ import {
   buildAllBranchLinksText,
   buildApproveLink,
   buildBroadcastLink,
-  buildLiveAdminConsoleLink,
-  buildLiveApproveLink,
-  buildLivePlayerLink,
   buildPlayerLink,
   buildStoreLink,
   buildTvLink,
   copyTextReliable,
-  isDevPreviewHost,
   validateShareUrl,
 } from '../lib/publicLinks';
 import { formatTimestamp, playSoundCue } from '../lib/sound';
@@ -161,7 +156,7 @@ export function AdminDashboardView() {
   const [confirmPinInput, setConfirmPinInput] = useState('');
   const [newPinEditable, setNewPinEditable] = useState(false);
   const [confirmPinEditable, setConfirmPinEditable] = useState(false);
-  const [copiedLinkKey, setCopiedLinkKey] = useState<'all' | 'approve' | 'approveLive' | 'playLive' | 'play' | 'tv' | 'store' | 'broadcast' | 'admin' | 'adminLive' | null>(null);
+  const [copiedLinkKey, setCopiedLinkKey] = useState<'all' | 'approve' | 'play' | 'tv' | 'store' | 'broadcast' | 'admin' | null>(null);
 
   const activeDraws = useMemo(
     () => draws.filter((d) => d.status === 'live' || d.status === 'scheduled'),
@@ -1238,16 +1233,11 @@ export function AdminDashboardView() {
       {/* Shareable Buyer Links & Admin-Only 1–80 Ticket Slip PDF Export */}
       {adminTab === 'links' && (() => {
         const targetTenantId = resolvedShareBranchId;
-        const livePlayerUrl = buildLivePlayerLink(targetTenantId);
         const playerUrl = buildPlayerLink(targetTenantId);
-        const showLivePreviewSplit = isDevPreviewHost() && livePlayerUrl !== playerUrl;
-        const activeQrPlayerUrl = showLivePreviewSplit ? livePlayerUrl : playerUrl;
         const tvUrl = buildTvLink(targetTenantId);
         const storeUrl = buildStoreLink(targetTenantId);
         const broadcastUrl = buildBroadcastLink(targetTenantId);
-        const liveApproveUrl = buildLiveApproveLink();
         const approveUrl = buildApproveLink();
-        const liveAdminUrl = buildLiveAdminConsoleLink();
         const adminUrl = buildAdminConsoleLink();
         const rawPdfBrand = selectedShareBranch?.brandName || settings.brandName || 'NexaPlayKeno';
         const pdfBrandName =
@@ -1262,12 +1252,11 @@ export function AdminDashboardView() {
         });
 
         const copyDirectLink = async (
-          key: 'all' | 'approve' | 'approveLive' | 'playLive' | 'play' | 'tv' | 'store' | 'broadcast' | 'admin' | 'adminLive',
+          key: 'all' | 'approve' | 'play' | 'tv' | 'store' | 'broadcast' | 'admin',
           value: string,
           label: string
         ) => {
-          const allowLive = key === 'playLive' || key === 'approveLive' || key === 'adminLive';
-          if (key !== 'all' && !validateShareUrl(value, allowLive)) {
+          if (key !== 'all' && !validateShareUrl(value)) {
             setErrorMsg(`Invalid link detected for ${label}. Refresh and try again.`);
             return;
           }
@@ -1316,22 +1305,12 @@ export function AdminDashboardView() {
                     Share Links &amp; 1–80 Ticket PDF
                   </h2>
                   <p className="text-xs text-slate-400">
-                    {pdfBrandName} · {pdfBranchName} · Verified public URLs
+                    {pdfBrandName} · {pdfBranchName} · Official live website URLs
                   </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <a
-                  href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-400/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 text-xs font-semibold whitespace-nowrap shrink-0"
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>Phone Login Setup</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
                 {clients.length > 0 && (
                   <label className="text-xs flex items-center gap-2">
                     <span className="text-slate-400">Branch:</span>
@@ -1375,7 +1354,7 @@ export function AdminDashboardView() {
               <div className="flex items-start gap-4 min-w-0">
                 <div className="p-2 rounded-lg bg-white shrink-0 border border-white/20">
                   <QRCodeSVG
-                    value={activeQrPlayerUrl}
+                    value={playerUrl}
                     size={76}
                     level="M"
                     fgColor="#06281F"
@@ -1422,54 +1401,21 @@ export function AdminDashboardView() {
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
               {[
-                ...(showLivePreviewSplit
-                  ? [
-                      {
-                        key: 'playLive' as const,
-                        label: 'Current Working Player Link',
-                        desc: 'This live version (NexaPlayKeno · 60s · players only)',
-                        url: livePlayerUrl,
-                        tone: 'text-emerald-300',
-                        highlight: true,
-                      },
-                      {
-                        key: 'adminLive' as const,
-                        label: 'Current Working Admin Link',
-                        desc: 'Live management console (Owner / Admin sign-in)',
-                        url: liveAdminUrl,
-                        tone: 'text-[#F3E5AB]',
-                        highlight: false,
-                      },
-                      {
-                        key: 'approveLive' as const,
-                        label: 'Current Working Approve Desk',
-                        desc: 'Live deposit & withdraw approve / reject queue',
-                        url: liveApproveUrl,
-                        tone: 'text-cyan-300',
-                        highlight: false,
-                      },
-                    ]
-                  : []),
                 {
                   key: 'play' as const,
-                  label: showLivePreviewSplit ? 'Public Player Link (After Publish)' : 'Player Phone Link (QR)',
-                  desc: showLivePreviewSplit
-                    ? 'Updates to this version once published'
-                    : 'Mobile 1–80 play screen for online player accounts',
+                  label: 'Player Phone Link (1–80 & QR)',
+                  desc: 'Direct mobile play screen for player accounts',
                   url: playerUrl,
-                  tone: showLivePreviewSplit ? 'text-amber-300' : 'text-emerald-300',
-                  highlight: !showLivePreviewSplit,
+                  tone: 'text-emerald-300',
+                  highlight: true,
                 },
                 { key: 'store' as const, label: 'Store / Buyer Counter', desc: 'Cash desk PC for picking numbers & accepting ETB cash', url: storeUrl, tone: 'text-cyan-300', highlight: false },
                 { key: 'tv' as const, label: 'Hall Wall TV (1–80)', desc: 'Full-screen wall display connected to the counter PC', url: tvUrl, tone: 'text-amber-300', highlight: false },
                 { key: 'broadcast' as const, label: 'Broadcast Studio TV', desc: 'Alternate wide live draw & winners display screen', url: broadcastUrl, tone: 'text-slate-200', highlight: false },
-                { key: 'approve' as const, label: 'Payment Approvals Desk (Published)', desc: 'Approve or reject player deposits and withdrawals', url: approveUrl, tone: 'text-emerald-300', highlight: false },
-                { key: 'admin' as const, label: 'Admin Console (Published)', desc: 'Private management, links, PDF slips & audit logs', url: adminUrl, tone: 'text-[#F3E5AB]', highlight: false },
+                { key: 'approve' as const, label: 'Payment Approvals Desk', desc: 'Approve or reject player deposits and withdrawals', url: approveUrl, tone: 'text-emerald-300', highlight: false },
+                { key: 'admin' as const, label: 'Admin Console', desc: 'Private management, links, PDF slips & audit logs', url: adminUrl, tone: 'text-[#F3E5AB]', highlight: false },
               ].map((linkItem) => {
-                const isValid = validateShareUrl(
-                  linkItem.url,
-                  linkItem.key === 'playLive' || linkItem.key === 'adminLive' || linkItem.key === 'approveLive'
-                );
+                const isValid = validateShareUrl(linkItem.url);
                 return (
                   <div
                     key={linkItem.key}

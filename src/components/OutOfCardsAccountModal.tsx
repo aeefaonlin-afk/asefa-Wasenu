@@ -25,6 +25,10 @@ import {
   submitWalletWithdrawRequest,
   topUpClientCardWallet,
 } from '../services/nexaplayService';
+import {
+  getPaymentRefFormatHint,
+  validateBankTransactionRef,
+} from '../lib/paymentRefValidation';
 import { ClientPlatform } from '../types/nexaplay';
 
 interface OutOfCardsAccountModalProps {
@@ -74,12 +78,20 @@ export function OutOfCardsAccountModal({
   const [sendingRequest, setSendingRequest] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [submittedConfirmation, setSubmittedConfirmation] = useState<{
+    kind: 'deposit' | 'withdraw';
+    amountEtb: number;
+    channel: string;
+    detailLabel: string;
+    detailValue: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
     setErrorMessage(null);
     setStatusMessage(null);
+    setSubmittedConfirmation(null);
     setSecondsLeft(19 * 60 + 59);
   }, [open, initialTab]);
 
@@ -197,12 +209,12 @@ export function OutOfCardsAccountModal({
     }
   };
 
-  const handlePasteTo = async (setter: (val: string) => void) => {
+  const handlePasteTo = async (setter: (val: string) => void, maxLen = 240) => {
     setErrorMessage(null);
     try {
       const text = await navigator.clipboard.readText();
       if (text && text.trim()) {
-        setter(text.trim().slice(0, 80));
+        setter(text.trim().slice(0, maxLen));
       } else {
         setErrorMessage('Clipboard is empty.');
       }
@@ -265,9 +277,11 @@ export function OutOfCardsAccountModal({
     e.preventDefault();
     if (!profile) return;
     const cleanCash = Math.max(10, Math.round(Number(playerDepositEtb) || 0));
-    const cleanRef = depositRef.trim().slice(0, 80);
-    if (cleanRef.length < 3) {
-      setErrorMessage('Paste or enter the Transaction number first.');
+    const refCheck = validateBankTransactionRef(depositRef, selectedChannel);
+    if (!refCheck.valid) {
+      setErrorMessage(
+        refCheck.error || `Paste or enter a valid ${activeChannel.shortLabel} transaction code.`
+      );
       return;
     }
     setSendingRequest(true);
@@ -279,12 +293,17 @@ export function OutOfCardsAccountModal({
         resolvedBranch,
         cleanCash,
         activeChannel.label,
-        cleanRef
+        refCheck.normalizedRef
       );
       setDepositRef('');
-      setStatusMessage(
-        `${cleanCash.toLocaleString()} ETB deposit submitted — awaiting Admin approval before balance is added.`
-      );
+      setSubmittedConfirmation({
+        kind: 'deposit',
+        amountEtb: cleanCash,
+        channel: activeChannel.label,
+        detailLabel: 'Transaction Code',
+        detailValue: refCheck.normalizedRef,
+      });
+      setStatusMessage(null);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Error');
     } finally {
@@ -327,9 +346,14 @@ export function OutOfCardsAccountModal({
         withdrawAccount.trim()
       );
       setWithdrawAccount('');
-      setStatusMessage(
-        `Withdraw ${cleanEtb.toLocaleString()} ETB submitted (${deducted.toLocaleString()} Cards remaining).`
-      );
+      setSubmittedConfirmation({
+        kind: 'withdraw',
+        amountEtb: cleanEtb,
+        channel: channelLabel,
+        detailLabel: 'Remaining Balance',
+        detailValue: `${deducted.toLocaleString()} Cards`,
+      });
+      setStatusMessage(null);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Error');
     } finally {
@@ -419,6 +443,7 @@ export function OutOfCardsAccountModal({
               type="button"
               onClick={() => {
                 setTab('deposit');
+                setSubmittedConfirmation(null);
                 setErrorMessage(null);
                 setStatusMessage(null);
               }}
@@ -435,6 +460,7 @@ export function OutOfCardsAccountModal({
               type="button"
               onClick={() => {
                 setTab('withdraw');
+                setSubmittedConfirmation(null);
                 setErrorMessage(null);
                 setStatusMessage(null);
               }}
@@ -461,6 +487,7 @@ export function OutOfCardsAccountModal({
                   onClick={() => {
                     setSelectedChannel(id);
                     setCopiedAccount(false);
+                    setSubmittedConfirmation(null);
                   }}
                   className={`h-11 rounded-2xl border px-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                     active
@@ -481,7 +508,69 @@ export function OutOfCardsAccountModal({
         </div>
 
         <div className="p-4 space-y-3.5 text-xs">
-          {tab === 'deposit' ? (
+          {submittedConfirmation ? (
+            <div className="rounded-2xl border-2 border-emerald-400 bg-emerald-50 p-5 text-center space-y-4">
+              <div className="w-16 h-16 rounded-full bg-emerald-500 text-white mx-auto flex items-center justify-center shadow-lg shadow-emerald-500/30">
+                <CheckCircle2 className="w-10 h-10" strokeWidth={2.5} />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-lg font-display font-extrabold text-emerald-950">
+                  {submittedConfirmation.kind === 'deposit'
+                    ? 'Your request was successful!'
+                    : 'Your withdrawal was successful!'}
+                </h3>
+                <p className="text-xs text-emerald-900/90 leading-relaxed">
+                  {submittedConfirmation.kind === 'deposit'
+                    ? 'Your deposit message has been submitted successfully. Admin will verify your bank receipt and credit your balance shortly.'
+                    : 'Your withdrawal message has been submitted successfully. Admin will approve and send your payout shortly.'}
+                </p>
+              </div>
+              <div className="rounded-xl bg-white border border-emerald-200 p-3 text-left space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Amount</span>
+                  <span className="font-mono font-extrabold text-emerald-700">
+                    {submittedConfirmation.amountEtb.toLocaleString()} ETB
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Method</span>
+                  <span className="font-bold text-slate-900">{submittedConfirmation.channel}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">{submittedConfirmation.detailLabel}</span>
+                  <span className="font-mono font-bold text-slate-900 truncate max-w-[170px]">
+                    {submittedConfirmation.detailValue}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                  <span className="text-slate-500">Status</span>
+                  <span className="inline-flex items-center gap-1 font-bold text-emerald-700">
+                    <Check className="w-3.5 h-3.5" strokeWidth={3} />
+                    <span>Submitted — Pending Approval</span>
+                  </span>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSubmittedConfirmation(null)}
+                  className="h-11 rounded-xl border border-emerald-300 bg-white hover:bg-emerald-100/60 text-emerald-900 text-xs font-bold cursor-pointer"
+                >
+                  New Request
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubmittedConfirmation(null);
+                    onClose();
+                  }}
+                  className="h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          ) : tab === 'deposit' ? (
             <form onSubmit={(e) => void handleSendPlayerDepositNotice(e)} className="space-y-3.5">
               {/* Payment of X ETB + Countdown Pill (Exact Reference Look) */}
               <div className="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-3">
@@ -611,33 +700,78 @@ export function OutOfCardsAccountModal({
                     </p>
                   </div>
 
-                  <div className="rounded-2xl bg-white border-2 border-lime-400 p-2 pl-3.5 flex items-center gap-2 focus-within:border-lime-500">
-                    <div className="flex-1 min-w-0">
-                      <label
-                        htmlFor="p2p-tx-input"
-                        className="block text-[10px] font-semibold text-slate-500"
-                      >
-                        Transaction number
-                      </label>
-                      <input
-                        id="p2p-tx-input"
-                        type="text"
-                        value={depositRef}
-                        onChange={(e) => setDepositRef(e.target.value)}
-                        maxLength={80}
-                        placeholder="Paste or type Tx ID..."
-                        className="w-full bg-transparent text-sm font-mono font-bold text-slate-950 placeholder:text-slate-400 placeholder:font-sans placeholder:font-normal focus:outline-none"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handlePasteTo(setDepositRef)}
-                      className="h-10 px-4 rounded-xl bg-lime-400 hover:bg-lime-300 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                    >
-                      <ClipboardPaste className="w-3.5 h-3.5" />
-                      <span>Paste</span>
-                    </button>
-                  </div>
+                  {(() => {
+                    const liveRefCheck = validateBankTransactionRef(depositRef, selectedChannel);
+                    const hasRefInput = depositRef.trim().length > 0;
+                    return (
+                      <div className="space-y-1.5">
+                        <div
+                          className={`rounded-2xl bg-white border-2 p-2 pl-3.5 flex items-center gap-2 ${
+                            hasRefInput && !liveRefCheck.valid
+                              ? 'border-red-400 focus-within:border-red-500'
+                              : liveRefCheck.valid
+                                ? 'border-emerald-500 focus-within:border-emerald-600'
+                                : 'border-lime-400 focus-within:border-lime-500'
+                          }`}
+                        >
+                          <div className="flex-1 min-w-0">
+                            <label
+                              htmlFor="p2p-tx-input"
+                              className="block text-[10px] font-semibold text-slate-500"
+                            >
+                              {selectedChannel === 'cbe'
+                                ? 'CBE FT code or receipt link'
+                                : selectedChannel === 'awash'
+                                  ? 'Awash reference code or link'
+                                  : 'Telebirr Tx ID or receipt link'}
+                            </label>
+                            <input
+                              id="p2p-tx-input"
+                              type="text"
+                              value={depositRef}
+                              onChange={(e) => {
+                                if (errorMessage) setErrorMessage(null);
+                                setDepositRef(e.target.value);
+                              }}
+                              maxLength={240}
+                              placeholder={
+                                selectedChannel === 'cbe'
+                                  ? 'FT25014ABCD9'
+                                  : selectedChannel === 'awash'
+                                    ? 'Paste Awash reference...'
+                                    : 'CGE48X9P2K'
+                              }
+                              className="w-full bg-transparent text-sm font-mono font-bold text-slate-950 placeholder:text-slate-400 placeholder:font-sans placeholder:font-normal focus:outline-none"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handlePasteTo(setDepositRef, 240)}
+                            className="h-10 px-4 rounded-xl bg-lime-400 hover:bg-lime-300 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                          >
+                            <ClipboardPaste className="w-3.5 h-3.5" />
+                            <span>Paste</span>
+                          </button>
+                        </div>
+                        {hasRefInput && !liveRefCheck.valid ? (
+                          <p className="text-[11px] font-medium text-red-600 px-1">
+                            {liveRefCheck.error}
+                          </p>
+                        ) : liveRefCheck.valid ? (
+                          <p className="text-[11px] font-semibold text-emerald-700 px-1">
+                            Code detected:{' '}
+                            <span className="font-mono font-extrabold">
+                              {liveRefCheck.normalizedRef}
+                            </span>
+                          </p>
+                        ) : (
+                          <p className="text-[11px] text-slate-500 px-1">
+                            {getPaymentRefFormatHint(selectedChannel)}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -695,7 +829,7 @@ export function OutOfCardsAccountModal({
                   </div>
                   <button
                     type="button"
-                    onClick={() => void handlePasteTo(setWithdrawAccount)}
+                    onClick={() => void handlePasteTo(setWithdrawAccount, 60)}
                     className="h-10 px-4 rounded-xl bg-lime-400 hover:bg-lime-300 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                   >
                     <ClipboardPaste className="w-3.5 h-3.5" />

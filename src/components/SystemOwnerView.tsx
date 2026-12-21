@@ -27,14 +27,10 @@ import {
   buildAllBranchLinksText,
   buildApproveLink,
   buildBroadcastLink,
-  buildLiveAdminConsoleLink,
-  buildLiveApproveLink,
-  buildLivePlayerLink,
   buildPlayerLink,
   buildStoreLink,
   buildTvLink,
   copyTextReliable,
-  isDevPreviewHost,
   validateShareUrl,
 } from '../lib/publicLinks';
 import { formatTimestamp } from '../lib/sound';
@@ -322,41 +318,17 @@ export function SystemOwnerView() {
   const manageableUsers = users.filter((u) => u.role !== 'owner');
 
   const resolvedLinkBranchId = selectedLinkClientId || clients[0]?.id || 'client-nexaplay-hq';
-  const livePlayerUrl = buildLivePlayerLink(resolvedLinkBranchId);
   const publicPlayerUrl = buildPlayerLink(resolvedLinkBranchId);
-  const showLiveSplit = isDevPreviewHost() && livePlayerUrl !== publicPlayerUrl;
   const standaloneLinks = [
-    ...(showLiveSplit
-      ? [
-          {
-            key: 'adminLive',
-            title: 'Current Working Admin Link (Live Now)',
-            url: buildLiveAdminConsoleLink(),
-            accent: 'border-[#D4AF37]/60 text-[#FDE68A]',
-          },
-          {
-            key: 'approveLive',
-            title: 'Current Working Approve Link (Live Now)',
-            url: buildLiveApproveLink(),
-            accent: 'border-cyan-400/60 text-cyan-300',
-          },
-          {
-            key: 'playLive',
-            title: 'Current Working Player Link (Live Now)',
-            url: livePlayerUrl,
-            accent: 'border-emerald-400/60 text-emerald-300',
-          },
-        ]
-      : []),
     {
       key: 'player',
-      title: showLiveSplit ? 'Public Player Link (After Publish)' : 'Player 1–80 Link',
+      title: 'Player 1–80 Link',
       url: publicPlayerUrl,
-      accent: showLiveSplit ? 'border-amber-400/40 text-amber-300' : 'border-emerald-500/35 text-emerald-300',
+      accent: 'border-emerald-500/35 text-emerald-300',
     },
     {
       key: 'approve',
-      title: showLiveSplit ? 'Payment Approve Link (After Publish)' : 'Payment Approve & Reject Link',
+      title: 'Payment Approve & Reject Link',
       url: buildApproveLink(),
       accent: 'border-emerald-400/50 text-emerald-300',
     },
@@ -380,15 +352,14 @@ export function SystemOwnerView() {
     },
     {
       key: 'admin',
-      title: showLiveSplit ? 'Admin Console Link (After Publish)' : 'Admin Console Link',
+      title: 'Admin Console Link',
       url: buildAdminConsoleLink(),
       accent: 'border-[#D4AF37]/40 text-[#FDE68A]',
     },
   ];
 
   const handleCopyStandaloneLink = async (key: string, url: string) => {
-    const allowLive = key === 'playLive' || key === 'adminLive' || key === 'approveLive';
-    if (key !== 'all' && !validateShareUrl(url, allowLive)) {
+    if (key !== 'all' && !validateShareUrl(url)) {
       setNotice('Invalid link detected.');
       return;
     }

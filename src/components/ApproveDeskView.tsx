@@ -12,7 +12,7 @@ import {
   UserX,
 } from 'lucide-react';
 import { useNexaPlay } from '../context/NexaPlayContext';
-import { buildApproveLink, buildLiveApproveLink, copyTextReliable, isDevPreviewHost } from '../lib/publicLinks';
+import { buildApproveLink, copyTextReliable } from '../lib/publicLinks';
 import { playSoundCue } from '../lib/sound';
 import { adminUpdateUserAccount } from '../services/nexaplayService';
 import { PaymentApprovalCard } from './PaymentApprovalCard';
@@ -115,7 +115,7 @@ export function ApproveDeskView() {
     prevOpenCountRef.current = openRequests.length;
   }, [openRequests, settings.soundEnabled]);
 
-  const approveDeskUrl = isDevPreviewHost() ? buildLiveApproveLink() : buildApproveLink();
+  const approveDeskUrl = buildApproveLink();
 
   const handleCopyApproveUrl = async () => {
     const ok = await copyTextReliable(approveDeskUrl);

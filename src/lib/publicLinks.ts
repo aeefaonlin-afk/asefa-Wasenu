@@ -1,33 +1,16 @@
-// Canonical standalone public application origin (never points to AI Studio workspace or private ais-dev editor preview)
-const CANONICAL_PUBLIC_ORIGIN =
-  'https://ais-pre-oqlmnhnhpbisgwvkxouwsa-516392503454.europe-west2.run.app';
+// Single canonical production website origin (never exposes AI Studio / ais-dev / old ais-pre links)
+export const CANONICAL_PUBLIC_ORIGIN =
+  'https://nexaplay-digital-draw-platform.vercel.app';
 
 export function getPublicAppOrigin(): string {
   if (typeof window === 'undefined') return CANONICAL_PUBLIC_ORIGIN;
   const origin = window.location.origin;
 
-  if (!origin || origin.includes('aistudio.google.com')) {
-    return CANONICAL_PUBLIC_ORIGIN;
-  }
-  if (origin.includes('//ais-dev-')) {
-    return origin.replace('//ais-dev-', '//ais-pre-');
-  }
-  if (
-    origin.includes('localhost') ||
-    origin.includes('127.0.0.1') ||
-    origin.includes('0.0.0.0')
-  ) {
-    return CANONICAL_PUBLIC_ORIGIN;
-  }
-  return origin;
-}
-
-export function getCurrentLiveAppOrigin(): string {
-  if (typeof window === 'undefined') return CANONICAL_PUBLIC_ORIGIN;
-  const origin = window.location.origin;
   if (
     !origin ||
     origin.includes('aistudio.google.com') ||
+    origin.includes('//ais-dev-') ||
+    origin.includes('//ais-pre-') ||
     origin.includes('localhost') ||
     origin.includes('127.0.0.1') ||
     origin.includes('0.0.0.0')
@@ -39,12 +22,6 @@ export function getCurrentLiveAppOrigin(): string {
 
 export function buildPlayerLink(clientId?: string | null): string {
   const origin = getPublicAppOrigin();
-  const slug = encodeURIComponent(clientId || 'client-nexaplay-hq');
-  return `${origin}/?view=play&client=${slug}`;
-}
-
-export function buildLivePlayerLink(clientId?: string | null): string {
-  const origin = getCurrentLiveAppOrigin();
   const slug = encodeURIComponent(clientId || 'client-nexaplay-hq');
   return `${origin}/?view=play&client=${slug}`;
 }
@@ -71,16 +48,8 @@ export function buildApproveLink(): string {
   return `${getPublicAppOrigin()}/?view=approve`;
 }
 
-export function buildLiveApproveLink(): string {
-  return `${getCurrentLiveAppOrigin()}/?view=approve`;
-}
-
 export function buildAdminConsoleLink(): string {
   return `${getPublicAppOrigin()}/?view=admin`;
-}
-
-export function buildLiveAdminConsoleLink(): string {
-  return `${getCurrentLiveAppOrigin()}/?view=admin`;
 }
 
 export function buildTicketVerifyLink(
@@ -113,28 +82,28 @@ export function normalizePublicShareUrl(
       // Keep original if malformed
     }
   }
-  if (cleaned.includes('aistudio.google.com')) {
+  if (
+    cleaned.includes('aistudio.google.com') ||
+    cleaned.includes('//ais-dev-') ||
+    cleaned.includes('//ais-pre-')
+  ) {
     return buildTicketVerifyLink(ticketCode, clientId);
-  }
-  if (cleaned.includes('//ais-dev-')) {
-    return cleaned.replace('//ais-dev-', '//ais-pre-');
   }
   return cleaned;
 }
 
-export function isDevPreviewHost(): boolean {
-  if (typeof window === 'undefined') return false;
-  const host = window.location.origin || '';
-  return host.includes('//ais-dev-') || host.includes('aistudio.google.com');
-}
-
-export function validateShareUrl(url: string, allowDevPreview = false): boolean {
+export function validateShareUrl(url: string): boolean {
   if (!url || typeof url !== 'string') return false;
   const trimmed = url.trim();
   if (!trimmed.startsWith('https://') && !trimmed.startsWith('http://')) return false;
   if (/\s/.test(trimmed)) return false;
-  if (trimmed.includes('aistudio.google.com')) return false;
-  if (!allowDevPreview && trimmed.includes('//ais-dev-')) return false;
+  if (
+    trimmed.includes('aistudio.google.com') ||
+    trimmed.includes('//ais-dev-') ||
+    trimmed.includes('//ais-pre-')
+  ) {
+    return false;
+  }
   try {
     const parsed = new URL(trimmed);
     return Boolean(parsed.hostname && parsed.protocol.startsWith('http'));
@@ -162,18 +131,20 @@ export function buildAllBranchLinksText(params: {
 }): string {
   const brand = formatBrandName(params.brandName);
   const branch = (params.branchName || 'Main Hall').trim();
+  const player = buildPlayerLink(params.clientId);
   const store = buildStoreLink(params.clientId);
   const tv = buildTvLink(params.clientId);
   const broadcast = buildBroadcastLink(params.clientId);
-  const player = buildPlayerLink(params.clientId);
   const approve = buildApproveLink();
+  const admin = buildAdminConsoleLink();
   return [
     `${brand} — ${branch}`,
+    `Player Phone (1–80): ${player}`,
     `Store / PC Counter: ${store}`,
     `Hall Wall TV (1–80): ${tv}`,
     `Broadcast Studio TV: ${broadcast}`,
-    `Player Phone (1–80): ${player}`,
     `Payment Approve: ${approve}`,
+    `Admin Console: ${admin}`,
   ].join('\n');
 }
 

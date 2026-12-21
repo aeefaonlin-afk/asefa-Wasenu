@@ -89,6 +89,8 @@ import {
 } from './db';
 
 import { OWNER_PAYMENT_ACCOUNTS } from '../lib/paymentAccounts';
+import { validateBankTransactionRef } from '../lib/paymentRefValidation';
+import { isSyntheticPhoneEmail } from '../lib/phoneAuth';
 export { OWNER_PAYMENT_ACCOUNTS };
 
 function isMissingIndexError(error: unknown): boolean {
@@ -434,8 +436,10 @@ export async function syncUserOnSignIn(
 
     if (!existingSnap.exists()) {
       let initialStatus: UserProfile['status'] = 'active';
+      const isDirectPhonePlayer = isSyntheticPhoneEmail(email) && linkType !== 'store';
       if (
         resolvedRole === 'user' &&
+        !isDirectPhonePlayer &&
         settingsSnap?.exists() &&
         settingsSnap.data()?.requireLinkApproval === true
       ) {
@@ -3630,10 +3634,13 @@ export async function submitPlayerDepositNotice(
     throw new Error('Your account is currently suspended or pending approval.');
   }
   const cleanCash = Math.min(1_000_000, Math.max(10, Math.round(Number(cashEtb) || 0)));
-  const cleanRef = txRef.trim().replace(/\s+/g, ' ').slice(0, 80);
-  if (cleanRef.length < 3) {
-    throw new Error('Enter a valid Transaction reference number.');
+  const refCheck = validateBankTransactionRef(txRef, channelLabel);
+  if (!refCheck.valid) {
+    throw new Error(
+      refCheck.error || 'Enter a valid bank FT or Telebirr transaction reference code.'
+    );
   }
+  const cleanRef = refCheck.normalizedRef;
   const ratePerEtb = client.cardRatePerEtb && client.cardRatePerEtb > 0 ? client.cardRatePerEtb : 10;
   const requestedCards = cleanCash * ratePerEtb;
 
@@ -3642,7 +3649,7 @@ export async function submitPlayerDepositNotice(
   ).catch(() => null);
 
   if (recentSnap) {
-    const normalizedRef = cleanRef.toLowerCase();
+    const normalizedRef = cleanRef.toUpperCase();
     let openDepositsCount = 0;
     for (const d of recentSnap.docs) {
       const existing = d.data() as SupportTicket;
@@ -3650,7 +3657,7 @@ export async function submitPlayerDepositNotice(
       if (existing.status === 'open') openDepositsCount += 1;
       const isRejected = existing.message.includes('Rejected');
       const txMatch = existing.message.match(/\|\s*Tx:\s*([^|]+)/i);
-      const existingRef = txMatch?.[1]?.trim().toLowerCase();
+      const existingRef = txMatch?.[1]?.trim().toUpperCase();
       if (!isRejected && existingRef && existingRef === normalizedRef) {
         throw new Error('Duplicate Transaction reference. This deposit notice was already submitted.');
       }
