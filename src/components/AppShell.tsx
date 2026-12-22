@@ -119,6 +119,7 @@ export function AppShell() {
     goBack,
     canGoBack,
     settings,
+    signInWithGoogle,
     signOutUser,
     retryAuthSync,
     authError,
@@ -126,6 +127,7 @@ export function AppShell() {
     clients,
     targetClientId,
     linkEntryType,
+    explicitAdminRequested,
     playerPreviewMode,
     dataLoading,
     triggerRefresh,
@@ -244,6 +246,77 @@ export function AppShell() {
   const showWalletInGate =
     canAccessOperatorShell &&
     (isStoreEntry || (role === 'admin' && linkEntryType === 'direct' && activeSection === 'store'));
+
+  // When someone explicitly opens the Admin / Owner link (?view=admin, ?view=owner, ?view=approve)
+  // while still signed in as a regular Player account, show a clear Admin Sign-In Gate instead of trapping them on the player screen.
+  if (explicitAdminRequested && role === 'user') {
+    return (
+      <div
+        className="min-h-screen text-slate-100 flex items-center justify-center p-5 relative overflow-hidden"
+        style={{
+          background:
+            'radial-gradient(circle at 50% 18%, rgba(16, 185, 129, 0.22) 0%, rgba(250, 204, 21, 0.08) 28%, #14191C 58%, #0C1013 100%)',
+        }}
+      >
+        <div className="max-w-md w-full rounded-2xl border border-emerald-500/35 bg-[#0D1512]/95 p-6 sm:p-8 text-center space-y-5 shadow-2xl">
+          <NexaPlayLogo
+            brandName={activeClient?.brandName || settings.brandName || 'NexaPlayKeno'}
+            variant={settings.logoVariant}
+            accentColor={settings.accentColor || '#10B981'}
+            goldColor={settings.goldColor || '#FACC15'}
+            size="lg"
+            layout="stacked"
+          />
+          <div className="space-y-1.5">
+            <h1 className="text-xl font-display font-bold text-white">Admin / Owner Console</h1>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Currently signed in as player <strong className="text-white">{profile?.displayName}</strong>.
+              Sign in with your Admin / Owner Google account to open the full system console.
+            </p>
+          </div>
+          <div className="space-y-2.5 pt-1">
+            {authError && (
+              <p className="text-xs text-red-200 bg-red-500/10 border border-red-500/35 rounded-xl p-2.5">
+                {authError}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => void signInWithGoogle()}
+              className="w-full h-12 rounded-xl bg-[#00A859] hover:brightness-110 text-white font-display font-extrabold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-lg"
+            >
+              <span>Sign In with Google (Admin)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              className="w-full h-11 rounded-xl border border-amber-400/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-100 font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Sign Out & Switch Account</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  const url = new URL(window.location.href);
+                  url.searchParams.set('view', 'play');
+                  url.searchParams.delete('admin');
+                  url.hash = '';
+                  window.location.replace(url.toString());
+                } catch {
+                  setActiveSection('ticket');
+                }
+              }}
+              className="w-full h-10 rounded-xl border border-white/15 hover:bg-white/5 text-slate-300 hover:text-white text-xs font-semibold cursor-pointer"
+            >
+              Back to Player Game
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // Enforce suspension & visitor approval gate
   if (role !== 'owner' && profile?.status === 'suspended') {

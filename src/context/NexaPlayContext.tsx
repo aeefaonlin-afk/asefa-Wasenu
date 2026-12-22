@@ -96,6 +96,7 @@ interface NexaPlayContextValue {
   activeClient: ClientPlatform | null;
   targetClientId: string | null;
   linkEntryType: 'play' | 'tv' | 'broadcast' | 'store' | 'direct';
+  explicitAdminRequested: boolean;
   walletTopups: WalletTopup[];
   publicBetFeed: PublicBetFeedItem[];
   licenses: SoftwareLicense[];
@@ -606,10 +607,25 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
     ) {
       return 'approve';
     }
-    if (initialUrlIntent.explicitAdmin && role === 'owner') return 'dashboard';
+    if (role === 'owner') {
+      return initialUrlIntent.explicitAdmin ? initialUrlIntent.section : 'dashboard';
+    }
     if (role === 'admin') return 'store';
     return 'ticket';
   }, [role, initialUrlIntent.entryType, initialUrlIntent.explicitAdmin, initialUrlIntent.section]);
+
+  const ownerRouteInitializedRef = useRef(false);
+  useEffect(() => {
+    if (!authReady || !firebaseUser) {
+      ownerRouteInitializedRef.current = false;
+      return;
+    }
+    if (role === 'owner' && initialUrlIntent.entryType === 'direct' && !ownerRouteInitializedRef.current) {
+      ownerRouteInitializedRef.current = true;
+      setPlayerPreviewMode(false);
+      setActiveSectionState(initialUrlIntent.explicitAdmin ? initialUrlIntent.section : 'dashboard');
+    }
+  }, [authReady, firebaseUser, role, initialUrlIntent.entryType, initialUrlIntent.explicitAdmin, initialUrlIntent.section]);
 
   const isPlayerRouteLocked =
     role === 'user' ||
@@ -934,42 +950,13 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
   }, [firebaseUser, refreshProfile, role, initialUrlIntent.entryType]);
 
   // Enforce clean role- and link-isolated default routes and prevent Admin/System leakage
+  // NOTE: Never silently rewrite ?view=admin URLs for player sessions; AppShell renders an explicit Admin/Owner Sign-In Gate instead.
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
     if (isPlayerRouteLocked && !PLAYER_ALLOWED_SECTIONS.includes(activeSectionState)) {
       setActiveSectionState(playerFallbackSection);
     } else if (!isPlayerRouteLocked && isBuyerRouteLocked && !BUYER_ALLOWED_SECTIONS.includes(activeSectionState)) {
       setActiveSectionState(buyerFallbackSection);
-    }
-
-    if (typeof window !== 'undefined' && role === 'user' && initialUrlIntent.entryType !== 'store') {
-      const url = new URL(window.location.href);
-      const viewParam = (url.searchParams.get('view') || url.searchParams.get('mode') || '').toLowerCase();
-      const forbiddenViews = new Set([
-        'admin',
-        'owner',
-        'approve',
-        'console',
-        'dashboard',
-        'draws',
-        'results',
-        'users',
-        'settings',
-      ]);
-      const hasForbiddenParam =
-        forbiddenViews.has(viewParam) ||
-        url.searchParams.has('admin') ||
-        url.hash.toLowerCase() === '#approve';
-      if (hasForbiddenParam) {
-        url.searchParams.delete('admin');
-        if (forbiddenViews.has(viewParam)) {
-          url.searchParams.set('view', 'play');
-        }
-        if (url.hash.toLowerCase() === '#approve') {
-          url.hash = '';
-        }
-        window.history.replaceState({}, '', url.toString());
-      }
     }
   }, [
     authReady,
@@ -2347,6 +2334,7 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
       activeClient,
       targetClientId: initialUrlIntent.clientId,
       linkEntryType: initialUrlIntent.entryType,
+      explicitAdminRequested: initialUrlIntent.explicitAdmin,
       walletTopups,
       publicBetFeed,
       licenses,
@@ -2408,6 +2396,7 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
       activeClient,
       initialUrlIntent.clientId,
       initialUrlIntent.entryType,
+      initialUrlIntent.explicitAdmin,
       walletTopups,
       publicBetFeed,
       licenses,

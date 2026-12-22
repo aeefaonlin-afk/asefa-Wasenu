@@ -27,13 +27,6 @@ export function AuthGate() {
     clearAuthError,
   } = useNexaPlay();
 
-  const initialPhone = useMemo(() => (typeof window !== 'undefined' ? readRememberedPhone() : ''), []);
-  const [mode, setMode] = useState<'register' | 'login'>(initialPhone ? 'login' : 'register');
-  const [phone, setPhone] = useState(initialPhone);
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-
   const isStaffRoute = useMemo(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
@@ -48,6 +41,13 @@ export function AuthGate() {
       hash === '#approve'
     );
   }, []);
+
+  const initialPhone = useMemo(() => (typeof window !== 'undefined' ? readRememberedPhone() : ''), []);
+  const [mode, setMode] = useState<'register' | 'login'>(isStaffRoute || initialPhone ? 'login' : 'register');
+  const [phone, setPhone] = useState(initialPhone);
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   const handleHardRefresh = () => {
     setRefreshing(true);
@@ -116,8 +116,32 @@ export function AuthGate() {
           <NexaPlayLogo size="hero" layout="stacked" variant="hexagon" />
         </div>
 
-        {/* Phone + Password Account Form */}
+        {/* Admin / Owner Login Card or Player Phone + Password Form */}
         <div className="rounded-2xl border border-white/10 bg-[#182024]/95 p-5 sm:p-6 space-y-4 shadow-2xl">
+          {isStaffRoute && (
+            <div className="pb-3.5 border-b border-white/10 space-y-2.5 text-center">
+              <div className="space-y-1">
+                <h1 className="text-lg font-display font-bold text-white">
+                  Admin / Owner Console
+                </h1>
+                <p className="text-xs text-slate-300">
+                  Sign in with your Admin / Owner Google account to access the full system.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void signInWithGoogle()}
+                disabled={authLoading}
+                className="w-full h-12 rounded-xl bg-[#00A859] hover:brightness-110 disabled:opacity-50 text-white font-display font-extrabold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-lg"
+              >
+                <span>{authLoading ? 'Please wait...' : 'Sign In with Google (Admin)'}</span>
+              </button>
+              <p className="text-[11px] text-slate-400 pt-1">
+                Or sign in with staff Phone + Password
+              </p>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#0E1316] border border-white/10">
             <button
               type="button"
@@ -299,22 +323,6 @@ export function AuthGate() {
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>
-
-          {isStaffRoute && (
-            <div className="pt-3 border-t border-white/10 space-y-2">
-              <p className="text-[11px] text-slate-400 text-center">
-                Admin / Owner Console
-              </p>
-              <button
-                type="button"
-                onClick={() => void signInWithGoogle()}
-                disabled={authLoading}
-                className="w-full h-10 rounded-xl border border-white/15 bg-[#0E1316] hover:bg-white/10 disabled:opacity-50 text-slate-200 font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-              >
-                <span>Continue with Google (Admin)</span>
-              </button>
-            </div>
-          )}
         </div>
       </div>
     </div>
