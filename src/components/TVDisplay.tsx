@@ -17,6 +17,7 @@ import {
   ArrowRightLeft,
   ArrowDownToLine,
   ArrowUpFromLine,
+  Users,
 } from 'lucide-react';
 import { useNexaPlay } from '../context/NexaPlayContext';
 import {
@@ -116,7 +117,7 @@ function TvCountdownBox({
       <Clock className="w-5 h-5" style={{ color: gold }} />
       <div>
         <p className="text-[11px] font-semibold text-slate-300">
-          {hasActivePlay ? `Live · ${countdown}s / 60s` : 'Waiting · 60s'}
+          {hasActivePlay ? `Live · ${countdown}s / 60s` : 'Waiting · Pick 1–80'}
         </p>
         <p
           className={`text-2xl lg:text-3xl font-mono font-bold tabular-nums leading-none ${
@@ -447,6 +448,46 @@ export function TVDisplay() {
   const totalOpenTicketsOnTv =
     hallEvaluations.matchedOrWinning.length + hallEvaluations.noMatchOrPending.length;
 
+  // Real active players currently in the active TV round (masked handles only, zero PII or secret numbers exposed)
+  const activePlayersOnTv = useMemo(() => {
+    if (!activeDraw) {
+      return { count: 0, ticketCount: 0, chips: [] as { label: string; count: number }[] };
+    }
+    const ownTickets = tickets.filter(
+      (t) =>
+        (t.drawId === activeDraw.id || t.drawCode === activeDraw.drawCode) &&
+        t.status !== 'voided'
+    );
+    const drawFeed = publicBetFeed.filter(
+      (f) =>
+        (f.drawId === activeDraw.id || f.drawCode === activeDraw.drawCode) &&
+        f.status !== 'Voided'
+    );
+
+    const map = new Map<string, { label: string; count: number }>();
+    if (drawFeed.length > 0) {
+      drawFeed.forEach((f) => {
+        const label = f.maskedPlayer || 'Player';
+        const key = label.toLowerCase();
+        const prev = map.get(key);
+        if (prev) prev.count += 1;
+        else map.set(key, { label, count: 1 });
+      });
+    } else {
+      ownTickets.forEach((t) => {
+        const label = t.username || t.ticketCode;
+        const key = (t.userId || label).toLowerCase();
+        const prev = map.get(key);
+        if (prev) prev.count += 1;
+        else map.set(key, { label, count: 1 });
+      });
+    }
+
+    const chips = Array.from(map.values()).sort((a, b) => b.count - a.count);
+    const ticketCount = Math.max(ownTickets.length, drawFeed.length, activeDraw.totalTickets ?? 0);
+    return { count: chips.length, ticketCount, chips };
+  }, [activeDraw, tickets, publicBetFeed]);
+
   const numbers1to80 = useMemo(() => Array.from({ length: 80 }, (_, i) => i + 1), []);
 
   return (
@@ -772,14 +813,17 @@ export function TVDisplay() {
                   </h1>
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm font-mono text-slate-300 tabular-nums">
-                  {drawnNumbers.length === 0 && totalOpenTicketsOnTv > 0 && (
-                    <>
-                      <span className="text-emerald-300 font-bold">
-                        {totalOpenTicketsOnTv} {totalOpenTicketsOnTv === 1 ? 'Ticket' : 'Tickets'}
-                      </span>
-                      <span className="text-slate-600">·</span>
-                    </>
-                  )}
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-emerald-200 font-bold">
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        activePlayersOnTv.count > 0 ? 'bg-[#00E676] animate-pulse' : 'bg-amber-400/80'
+                      }`}
+                    />
+                    <Users className="w-3.5 h-3.5" />
+                    <span>
+                      {activePlayersOnTv.count} Playing · {Math.max(totalOpenTicketsOnTv, activePlayersOnTv.ticketCount)} Tickets
+                    </span>
+                  </span>
                   <span className="hidden sm:inline">Low: {drawBreakdown.low} · High: {drawBreakdown.high}</span>
                   <span className="text-slate-600 hidden sm:inline">·</span>
                   <span style={{ color: gold }} className="font-bold">

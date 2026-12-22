@@ -3,6 +3,7 @@ import { ArrowRight, ExternalLink, Eye, EyeOff, Lock, Phone, RefreshCw } from 'l
 import firebaseConfig from '../../firebase-applet-config.json';
 import { useNexaPlay } from '../context/NexaPlayContext';
 import { validateAccountPassword, validateEthiopianPhone } from '../lib/phoneAuth';
+import { NexaPlayLogo } from './NexaPlayLogo';
 
 const LAST_PHONE_STORAGE_KEY = 'nxp_last_phone_v1';
 const FIREBASE_AUTH_PROVIDERS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
@@ -88,36 +89,35 @@ export function AuthGate() {
   }, [authErrorCode]);
 
   return (
-    <div className="min-h-screen bg-[#14191C] text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-md space-y-5">
-        {/* Top Wordmark */}
-        <div className="flex items-center justify-between px-1">
-          <div className="leading-none select-none flex items-baseline">
-            <span className="font-display text-2xl font-black italic tracking-tight text-white">
-              NexaPlay
-            </span>
-            <span className="font-display text-2xl font-black italic tracking-tight text-[#00A859]">
-              Keno
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
+    <div
+      className="min-h-screen text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6 relative overflow-hidden"
+      style={{
+        background:
+          'radial-gradient(circle at 50% 18%, rgba(16, 185, 129, 0.22) 0%, rgba(250, 204, 21, 0.08) 26%, #14191C 58%, #0C1013 100%)',
+      }}
+    >
+      <div className="w-full max-w-md space-y-5 relative z-10">
+        {/* Top Glowing Hero Brand */}
+        <div className="flex flex-col items-center gap-3 pt-1">
+          <div className="w-full flex items-center justify-between px-1">
+            <div className="px-3.5 py-1.5 rounded-xl border border-emerald-400/50 bg-[#0E1316]/90 font-mono text-xs font-extrabold text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.22)]">
+              1 – 80
+            </div>
             <button
               type="button"
               onClick={handleHardRefresh}
               aria-label="Refresh"
               title="Refresh"
-              className="p-2 rounded-xl border border-white/15 bg-[#0E1316] hover:bg-white/10 text-slate-200 cursor-pointer transition-colors"
+              className="p-2 rounded-xl border border-white/15 bg-[#0E1316]/90 hover:bg-white/10 text-slate-200 cursor-pointer transition-colors"
             >
               <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-[#00A859]' : ''}`} />
             </button>
-            <div className="px-3.5 py-1.5 rounded-xl border border-[#00A859]/50 bg-[#0E1316] font-mono text-xs font-bold text-slate-200">
-              1 – 80
-            </div>
           </div>
+          <NexaPlayLogo size="hero" layout="stacked" variant="hexagon" />
         </div>
 
         {/* Phone + Password Account Form */}
-        <div className="rounded-2xl border border-white/10 bg-[#182024] p-5 sm:p-6 space-y-4 shadow-xl">
+        <div className="rounded-2xl border border-white/10 bg-[#182024]/95 p-5 sm:p-6 space-y-4 shadow-2xl">
           <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#0E1316] border border-white/10">
             <button
               type="button"

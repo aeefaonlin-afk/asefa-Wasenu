@@ -677,13 +677,13 @@ export function AppShell() {
             </p>
           </div>
         ) : (
-          <div className="h-16 px-5 flex items-center border-b border-white/10">
+          <div className="h-[72px] px-4 flex items-center border-b border-white/10 overflow-hidden">
             <NexaPlayLogo
               brandName={settings.brandName || 'NexaPlayKeno'}
               variant={settings.logoVariant}
               accentColor={settings.accentColor || '#10B981'}
-              goldColor={settings.goldColor || '#D4AF37'}
-              size="md"
+              goldColor={settings.goldColor || '#FACC15'}
+              size="sm"
             />
           </div>
         )}

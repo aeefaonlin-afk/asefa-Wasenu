@@ -249,6 +249,34 @@
   animation: kenoSuuraaReveal 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+@keyframes nxpLogoHaloPulse {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes nxpLogoShine {
+  0%, 100% {
+    filter: drop-shadow(0 0 14px rgba(250, 204, 21, 0.72)) drop-shadow(0 0 28px rgba(16, 185, 129, 0.45));
+  }
+  50% {
+    filter: drop-shadow(0 0 22px rgba(253, 224, 71, 0.92)) drop-shadow(0 0 38px rgba(34, 211, 238, 0.62));
+  }
+}
+
+.nxp-logo-halo-pulse {
+  animation: nxpLogoHaloPulse 3.6s ease-in-out infinite;
+}
+
+.nxp-logo-shine {
+  animation: nxpLogoShine 3.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -167,8 +167,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const synchronizeUser = useCallback(async (currentUser: User) => {
-    void testConnection();
-
     const email = currentUser.email || '';
     const phoneDigits = extractPhoneFromAuthEmail(email);
     const { linkType, linkClientId } = getEntryLinkContext();
@@ -217,6 +215,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       );
     }
     writeCachedActiveProfile(currentUser.uid, synced, effectiveRole);
+    void testConnection();
 
     if (effectiveRole === 'owner' || effectiveRole === 'admin') {
       void ensurePlatformInitialized({ ...synced, role: effectiveRole });

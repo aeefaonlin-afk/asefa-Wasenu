@@ -1060,12 +1060,22 @@ export async function drawNextBallForLiveDraw(
       (draw.totalTickets ?? 0) > 0 &&
       (preExisting.length === 0 || !roundRiskTicketsCache.has(draw.id));
     const riskTickets = shouldLoadRisk
-      ? await loadRoundRiskTickets(actor, draw.id).catch(() => [])
+      ? await loadRoundRiskTickets(actor, draw.id).catch(() => null)
       : roundRiskTicketsCache.get(draw.id);
+    if (
+      preExisting.length === 0 &&
+      !allowEarlyManual &&
+      ((draw.totalTickets ?? 0) <= 0 ||
+        ((actor.role === 'owner' || actor.role === 'admin') &&
+          Array.isArray(riskTickets) &&
+          riskTickets.length === 0))
+    ) {
+      throw new Error('Waiting for players to bet before starting the 1–20 draw.');
+    }
     const candidateBall = await fetchNextCryptoBall(
       preExisting,
       draw.id,
-      preExisting.length === 0 ? riskTickets : undefined
+      preExisting.length === 0 && Array.isArray(riskTickets) ? riskTickets : undefined
     );
 
     const txResult = await runTransaction(db, async (tx) => {

@@ -28,7 +28,8 @@ function createFirestoreClient(): Firestore {
     return initializeFirestore(
       app,
       {
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 20 },
         ignoreUndefinedProperties: true,
       },
       firebaseConfig.firestoreDatabaseId
@@ -183,20 +184,10 @@ export async function testConnection(): Promise<boolean> {
     return true;
   } catch (error) {
     if (isFirestoreOfflineError(error)) {
-      try {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        await getDocFromServer(doc(db, 'test', 'connection'));
-        return true;
-      } catch (retryError) {
-        if (isFirestoreOfflineError(retryError)) {
-          connectionTestedOnce = false;
-          console.warn(
-            'Firestore backend temporarily unreachable. Check internet connection or VPN/firewall and retry.'
-          );
-          return false;
-        }
-        return true;
-      }
+      console.warn(
+        'Firestore backend temporarily slow or unreachable. Retrying automatically in background.'
+      );
+      return false;
     }
     return true;
   }

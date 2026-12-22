@@ -31,6 +31,7 @@ import {
   ArrowUpFromLine,
   Bell,
   Lock,
+  Users,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useNexaPlay } from '../context/NexaPlayContext';
@@ -178,7 +179,7 @@ function LivePlayCountdown({
               : 'text-amber-300/90'
         }`}
       >
-        {hasBets ? `Live · ${diffSec}s / 60s` : 'Waiting · 60s'}
+        {hasBets ? `Live · ${diffSec}s / 60s` : 'Waiting · Pick 1–80'}
       </span>
     </div>
   );
@@ -721,6 +722,53 @@ export function PlayerBetView() {
     isPlayerWalletMode || (isOperatorSession && !playerPreviewMode && holderMode === 'wallet');
   const displayBalanceEtb = effectiveWalletMode ? personalEtb : branchEtb;
   const myRoundTotalBetEtb = myRoundTotalBet / ratePerEtb;
+
+  // Real active players currently participating in the displayed round (zero mock counts, masked handles only)
+  const activePlayersSummary = useMemo(() => {
+    const byPlayer = new Map<
+      string,
+      { label: string; ticketsCount: number; stakeCards: number; isMe: boolean }
+    >();
+
+    if (myCurrentRoundTickets.length > 0) {
+      const ownStake = myCurrentRoundTickets.reduce((s, t) => s + (t.stakeCards ?? 2), 0);
+      byPlayer.set('__me__', {
+        label: 'You',
+        ticketsCount: myCurrentRoundTickets.length,
+        stakeCards: ownStake,
+        isMe: true,
+      });
+    }
+
+    visibleFeedItems.others.forEach((f) => {
+      const key = (f.maskedPlayer || f.id).toLowerCase();
+      const existing = byPlayer.get(key);
+      if (existing) {
+        existing.ticketsCount += 1;
+        existing.stakeCards += f.stakeCards;
+      } else {
+        byPlayer.set(key, {
+          label: f.maskedPlayer || 'Player',
+          ticketsCount: 1,
+          stakeCards: f.stakeCards,
+          isMe: false,
+        });
+      }
+    });
+
+    const players = Array.from(byPlayer.values()).sort((a, b) => {
+      if (a.isMe !== b.isMe) return a.isMe ? -1 : 1;
+      return b.stakeCards - a.stakeCards || b.ticketsCount - a.ticketsCount;
+    });
+
+    const totalStakeCards = players.reduce((s, p) => s + p.stakeCards, 0);
+    return {
+      playerCount: players.length,
+      ticketCount: visibleFeedItems.totalCount,
+      totalPotEtb: ratePerEtb > 0 ? totalStakeCards / ratePerEtb : totalStakeCards,
+      players,
+    };
+  }, [myCurrentRoundTickets, visibleFeedItems, ratePerEtb]);
 
   const numbers1to80 = useMemo(() => Array.from({ length: 80 }, (_, i) => i + 1), []);
   const selectedSet = useMemo(() => new Set(selectedNumbers), [selectedNumbers]);
@@ -1703,89 +1751,99 @@ export function PlayerBetView() {
         }}
       >
         <div className="relative z-10 max-w-lg mx-auto px-3 pt-2.5 space-y-2.5">
-          {/* Single Top Header: NEXAPLAY KENO | Prominent Unclipped Balance | Bell + Rules */}
-          <header className="relative flex items-center justify-between gap-2 pt-0.5 pb-0.5">
-            <div className="leading-none select-none shrink-0 pr-0.5 flex items-baseline">
-              <span className="font-display font-black italic text-[14px] sm:text-[16px] tracking-tight text-white">
-                NexaPlay
-              </span>
-              <span
-                className="font-display font-black italic text-[14px] sm:text-[16px] tracking-tight"
-                style={{ color: '#00A859' }}
-              >
-                Keno
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => openAccountModal('deposit')}
-                title="Account Balance · Deposit / Withdraw"
-                className="min-h-[38px] sm:min-h-[42px] inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-xl border border-emerald-500/45 bg-[#10261D] hover:bg-[#153226] transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
-              >
-                <Wallet className="w-4 h-4 text-[#00A859] shrink-0" />
-                <span className="font-mono text-xs sm:text-base font-extrabold text-white tabular-nums">
-                  {formatEtbDisplay(displayBalanceEtb)}{' '}
-                  <span className="text-[10px] sm:text-[11px] font-bold text-[#34D399]">ETB</span>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleManualRefresh}
-                aria-label="Refresh"
-                title="Refresh"
-                className="relative w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center rounded-lg hover:bg-white/10 text-slate-200 cursor-pointer shrink-0"
-              >
-                <RefreshCw
-                  className={`w-[18px] h-[18px] ${refreshingData ? 'animate-spin text-[#00A859]' : 'text-slate-200'}`}
+          {/* Top Header: Big Glowing NexaPlayKeno Brand + Quick Actions */}
+          <header className="relative space-y-2 pt-0.5 pb-0.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0 shrink overflow-visible py-0.5">
+                <NexaPlayLogo
+                  brandName={activeClient?.brandName || settings.brandName || 'NexaPlayKeno'}
+                  variant={settings.logoVariant}
+                  accentColor={ownerAccentHex}
+                  goldColor={ownerGoldHex}
+                  size="md"
                 />
-              </button>
+              </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setNotifOpen((prev) => !prev);
-                }}
-                aria-label="Notifications"
-                className="relative w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center rounded-lg hover:bg-white/10 text-slate-200 cursor-pointer shrink-0"
-              >
-                <Bell className="w-[18px] h-[18px] sm:w-5 sm:h-5 text-[#D4AF37]" />
-                {unreadNotifCount > 0 && (
-                  <span className="absolute top-0.5 right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-emerald-500 text-slate-950 font-mono text-[10px] font-extrabold flex items-center justify-center">
-                    {unreadNotifCount}
-                  </span>
-                )}
-              </button>
-
-              {isOperatorSession ? (
+              <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setMenuOpen((prev) => !prev)}
-                  aria-label="Menu"
-                  style={{ color: '#00A859' }}
-                  className="relative w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center rounded-lg hover:bg-white/10 cursor-pointer shrink-0"
+                  onClick={handleManualRefresh}
+                  aria-label="Refresh"
+                  title="Refresh"
+                  className="relative w-9 h-9 flex items-center justify-center rounded-lg hover:bg-white/10 text-slate-200 cursor-pointer shrink-0"
                 >
-                  {menuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+                  <RefreshCw
+                    className={`w-[18px] h-[18px] ${refreshingData ? 'animate-spin text-[#00A859]' : 'text-slate-200'}`}
+                  />
                 </button>
-              ) : (
+
                 <button
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
-                    setHelpOpen(true);
+                    setNotifOpen((prev) => !prev);
                   }}
-                  aria-label="Rules and Payouts"
-                  title="Rules & Payouts"
-                  style={{ color: '#00A859' }}
-                  className="relative w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center rounded-lg hover:bg-white/10 cursor-pointer shrink-0"
+                  aria-label="Notifications"
+                  className="relative w-9 h-9 flex items-center justify-center rounded-lg hover:bg-white/10 text-slate-200 cursor-pointer shrink-0"
                 >
-                  <HelpCircle className="w-5 h-5" />
+                  <Bell className="w-[18px] h-[18px] sm:w-5 sm:h-5 text-[#D4AF37]" />
+                  {unreadNotifCount > 0 && (
+                    <span className="absolute top-0.5 right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-emerald-500 text-slate-950 font-mono text-[10px] font-extrabold flex items-center justify-center">
+                      {unreadNotifCount}
+                    </span>
+                  )}
                 </button>
-              )}
+
+                {isOperatorSession ? (
+                  <button
+                    type="button"
+                    onClick={() => setMenuOpen((prev) => !prev)}
+                    aria-label="Menu"
+                    style={{ color: '#00A859' }}
+                    className="relative w-9 h-9 flex items-center justify-center rounded-lg hover:bg-white/10 cursor-pointer shrink-0"
+                  >
+                    {menuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setHelpOpen(true);
+                    }}
+                    aria-label="Rules and Payouts"
+                    title="Rules & Payouts"
+                    style={{ color: '#00A859' }}
+                    className="relative w-9 h-9 flex items-center justify-center rounded-lg hover:bg-white/10 cursor-pointer shrink-0"
+                  >
+                    <HelpCircle className="w-5 h-5" />
+                  </button>
+                )}
+              </div>
             </div>
+
+            {/* Balance Bar directly beneath the glowing logo */}
+            <div className="flex items-center justify-between gap-2 px-1 py-1.5 border-y border-white/10">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-300 truncate">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#00A859] shrink-0" />
+                <span className="truncate">ID: {maskedHeaderId}</span>
+              </span>
+
+              <button
+                type="button"
+                onClick={() => openAccountModal('deposit')}
+                title="Account Balance · Deposit / Withdraw"
+                className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border border-emerald-500/45 bg-[#10261D] hover:bg-[#153226] transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
+              >
+                <Wallet className="w-3.5 h-3.5 text-[#00A859] shrink-0" />
+                <span className="font-mono text-xs sm:text-sm font-extrabold text-white tabular-nums">
+                  {formatEtbDisplay(displayBalanceEtb)}{' '}
+                  <span className="text-[10px] font-bold text-[#34D399]">ETB</span>
+                </span>
+              </button>
+            </div>
+
+
 
             {isOperatorSession && menuOpen && (
               <div className="absolute right-0 top-11 z-40 w-56 rounded-xl border border-white/15 bg-[#12181B] shadow-2xl p-2.5 space-y-1.5 text-xs">
@@ -2012,27 +2070,66 @@ export function PlayerBetView() {
             )}
           </header>
 
-          {/* Clean Unboxed Account Summary Strip (zero truncation on any screen) */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-1 py-1 border-y border-white/10 text-[11px] font-mono tabular-nums">
-            <span className="inline-flex items-center gap-1.5 text-slate-300">
-              <ShieldCheck className="w-3.5 h-3.5 text-[#00A859] shrink-0" />
-              <span>ID: {maskedHeaderId}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => openAccountModal('deposit')}
-              className="inline-flex items-center gap-1.5 text-emerald-300 hover:text-emerald-200 font-semibold cursor-pointer"
-            >
-              {!effectiveWalletMode ? (
-                <span>
-                  Branch: {formatEtbDisplay(branchEtb)} ETB · Account: {formatEtbDisplay(personalEtb)} ETB
+          {/* Live Active Players Strip (real round participants only, zero mock data) */}
+          <div className="rounded-xl border border-white/10 bg-[#121C20]/90 px-3 py-2 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    activePlayersSummary.playerCount > 0
+                      ? 'bg-[#00E676] animate-pulse shadow-[0_0_8px_rgba(0,230,118,0.8)]'
+                      : 'bg-amber-400/80'
+                  }`}
+                />
+                <Users className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="font-bold text-white">
+                  {activePlayersSummary.playerCount} Playing Now
                 </span>
-              ) : (
+              </div>
+              <div className="flex items-center gap-2 text-slate-300">
                 <span>
-                  Balance: <strong className="text-white">{formatEtbDisplay(personalEtb)} ETB</strong> · Deposit / Withdraw
+                  <strong className="text-emerald-300">{activePlayersSummary.ticketCount}</strong>{' '}
+                  {activePlayersSummary.ticketCount === 1 ? 'Ticket' : 'Tickets'}
                 </span>
-              )}
-            </button>
+                {activePlayersSummary.totalPotEtb > 0 && (
+                  <>
+                    <span className="text-slate-600">·</span>
+                    <span className="text-[#FDE68A] font-bold">
+                      {formatEtbDisplay(activePlayersSummary.totalPotEtb)} ETB
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {activePlayersSummary.players.length === 0 ? (
+              <p className="text-[11px] text-amber-200/85">
+                Waiting for players — pick numbers 1–80 to start the countdown.
+              </p>
+            ) : (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {activePlayersSummary.players.slice(0, 14).map((p, idx) => (
+                  <span
+                    key={`${p.label}-${idx}`}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono text-[10px] font-bold whitespace-nowrap shrink-0 tabular-nums ${
+                      p.isMe
+                        ? 'border-emerald-400/55 bg-emerald-500/20 text-emerald-100'
+                        : 'border-white/10 bg-[#0C1317] text-slate-200'
+                    }`}
+                  >
+                    <span>{p.label}</span>
+                    <span className="text-slate-400">
+                      {p.ticketsCount > 1 ? `×${p.ticketsCount}` : `${formatEtbDisplay(p.stakeCards / ratePerEtb)} ETB`}
+                    </span>
+                  </span>
+                ))}
+                {activePlayersSummary.players.length > 14 && (
+                  <span className="text-[10px] font-mono text-slate-400 whitespace-nowrap shrink-0 px-1">
+                    +{activePlayersSummary.players.length - 14} more
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {activePaymentAlert && (

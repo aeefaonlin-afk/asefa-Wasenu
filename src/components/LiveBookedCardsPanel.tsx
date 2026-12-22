@@ -196,6 +196,9 @@ export function LiveBookedCardsPanel({
   const displayCardCount = isBranchFallback
     ? activeCards.length
     : Math.max(activeCards.length, draw.totalTickets ?? 0);
+  const activePlayersCount = new Set(
+    activeCards.map((c) => (c.isOwn ? `own:${c.subLabel}` : c.label.toLowerCase()))
+  ).size;
 
   return (
     <section
@@ -251,6 +254,10 @@ export function LiveBookedCardsPanel({
         </div>
         <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
           <span className="text-slate-200">
+            Players: <strong className="text-[#34D399]">{activePlayersCount}</strong>
+          </span>
+          <span className="text-slate-600">·</span>
+          <span className="text-slate-200">
             Cards: <strong className="text-emerald-300">{displayCardCount}</strong>
           </span>
           <span className="text-slate-600">·</span>
@@ -301,7 +308,9 @@ export function LiveBookedCardsPanel({
 
       {/* Live Booked Cards List */}
       {activeCards.length === 0 ? (
-        <p className="text-[11px] text-slate-400 py-2">0</p>
+        <p className="text-[11px] text-amber-200/85 py-2">
+          Waiting for players to pick numbers 1–80 before starting the draw.
+        </p>
       ) : (
         <div className={`space-y-1.5 overflow-y-auto pr-1 ${maxHeightClass}`}>
           {activeCards.slice(0, 40).map((card) => {

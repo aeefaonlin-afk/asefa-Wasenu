@@ -1722,18 +1722,32 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
 
   const manualAutoPlayDrawIdRef = useRef<string | null>(null);
 
-  const startAutoPlay = useCallback((draw: DrawRecord) => {
-    if (
-      !draw ||
-      draw.status === 'completed' ||
-      draw.status === 'cancelled' ||
-      draw.drawnNumbers.length >= 20
-    ) {
-      return;
-    }
-    manualAutoPlayDrawIdRef.current = draw.id;
-    setAutoPlayDrawId(draw.id);
-  }, []);
+  const startAutoPlay = useCallback(
+    (draw: DrawRecord) => {
+      if (
+        !draw ||
+        draw.status === 'completed' ||
+        draw.status === 'cancelled' ||
+        draw.drawnNumbers.length >= 20
+      ) {
+        return;
+      }
+      const hasCommittedBets =
+        (draw.totalTickets ?? 0) > 0 ||
+        publicBetFeed.some(
+          (f) => (f.drawId === draw.id || f.drawCode === draw.drawCode) && f.status !== 'Voided'
+        ) ||
+        tickets.some(
+          (t) => (t.drawId === draw.id || t.drawCode === draw.drawCode) && t.status !== 'voided'
+        );
+      if (!hasCommittedBets && draw.drawnNumbers.length === 0) {
+        return;
+      }
+      manualAutoPlayDrawIdRef.current = draw.id;
+      setAutoPlayDrawId(draw.id);
+    },
+    [publicBetFeed, tickets]
+  );
 
   const stopAutoPlay = useCallback(() => {
     manualAutoPlayDrawIdRef.current = null;
@@ -1833,13 +1847,14 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
 
     const targetCid = initialUrlIntent.clientId || profile.clientId || clients[0]?.id;
 
-    // Self-heal draws that reached 20 balls but stalled before final completion/settlement
+    // Only self-heal draws that reached 20 balls AND actually have committed player tickets
     const stalledFullDraw = draws.find(
       (d) =>
         (!targetCid || d.clientId === targetCid) &&
         d.status !== 'completed' &&
         d.status !== 'cancelled' &&
-        d.drawnNumbers.length >= 20
+        d.drawnNumbers.length >= 20 &&
+        (d.totalTickets ?? 0) > 0
     );
     if (stalledFullDraw) {
       const nowMs = Date.now();
@@ -1851,12 +1866,24 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    const hasActiveRoundBets = (d: DrawRecord) => {
+      if ((d.totalTickets ?? 0) > 0) return true;
+      const hasFeed = publicBetFeed.some(
+        (f) => (f.drawId === d.id || f.drawCode === d.drawCode) && f.status !== 'Voided'
+      );
+      if (hasFeed) return true;
+      return tickets.some(
+        (t) => (t.drawId === d.id || t.drawCode === d.drawCode) && t.status !== 'voided'
+      );
+    };
+
     const candidateDraws = draws
       .filter(
         (d) =>
           (!targetCid || d.clientId === targetCid) &&
           (d.status === 'live' || d.status === 'scheduled') &&
-          d.drawnNumbers.length < 20
+          d.drawnNumbers.length < 20 &&
+          hasActiveRoundBets(d)
       )
       .sort((a, b) => {
         const aMid = a.drawnNumbers.length > 0 ? 1 : 0;
@@ -1869,10 +1896,8 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
         return 0;
       });
 
-    // Only auto-start countdown->draw once the draw doc itself reflects committed tickets (prevents stale scheduledAt snap-start)
-    const openDraw = candidateDraws.find(
-      (d) => d.drawnNumbers.length > 0 || (d.totalTickets ?? 0) > 0
-    );
+    // Strict guard: NEVER auto-start or auto-resume a 1–20 draw unless real players booked numbers 1–80
+    const openDraw = candidateDraws.find((d) => (d.totalTickets ?? 0) > 0);
     if (!openDraw) return;
 
     if (openDraw.drawnNumbers.length > 0) {
@@ -1954,6 +1979,8 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
     autoPlayDrawId,
     settings.maintenanceMode,
     draws,
+    publicBetFeed,
+    tickets,
     initialUrlIntent.clientId,
     clients,
     clockSyncRevision,
@@ -2098,8 +2125,7 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
         latestDraw.status === 'completed' ||
         latestDraw.status === 'cancelled' ||
         latestDraw.drawnNumbers.length >= 20 ||
-        (latestDraw.drawnNumbers.length === 0 &&
-          (latestDraw.totalTickets ?? 0) <= 0 &&
+        ((latestDraw.totalTickets ?? 0) <= 0 &&
           manualAutoPlayDrawIdRef.current !== latestDraw.id)
       ) {
         setAutoPlayDrawId(null);
