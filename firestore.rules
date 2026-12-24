@@ -568,7 +568,7 @@ service cloud.firestore {
         && isActiveAuthUser()
         && isValidPublicBetFeed(incoming())
         && incoming().id == feedId
-        && incoming().selectedNumbers.size() >= 1
+        && incoming().selectedNumbers.size() >= 0
         && incoming().selectedNumbers.size() <= 10
         && incoming().status == 'Waiting'
         && incoming().createdAt == request.time
