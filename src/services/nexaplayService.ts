@@ -280,14 +280,22 @@ export async function fetchNextBatchCryptoBalls(
       if (tickets && tickets.length > 0) {
         bodyPayload.tickets = tickets.slice(0, 5000);
       }
-      const res = await fetch('/api/draws/next-ball', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify(bodyPayload),
-      });
+      const controller = new AbortController();
+      const abortTimer = globalThis.setTimeout(() => controller.abort(), 3500);
+      let res: Response;
+      try {
+        res = await fetch('/api/draws/next-ball', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify(bodyPayload),
+          signal: controller.signal,
+        });
+      } finally {
+        globalThis.clearTimeout(abortTimer);
+      }
       if (res.ok) {
         const data = (await res.json()) as { ball?: number; balls?: number[] };
         const excludeSet = new Set(cleanExclude);
@@ -1060,7 +1068,12 @@ export async function drawNextBallForLiveDraw(
       (draw.totalTickets ?? 0) > 0 &&
       (preExisting.length === 0 || !roundRiskTicketsCache.has(draw.id));
     const riskTickets = shouldLoadRisk
-      ? await loadRoundRiskTickets(actor, draw.id).catch(() => null)
+      ? await Promise.race([
+          loadRoundRiskTickets(actor, draw.id).catch(() => null),
+          new Promise<null>((resolve) => {
+            globalThis.setTimeout(() => resolve(null), 3500);
+          }),
+        ])
       : roundRiskTicketsCache.get(draw.id);
     if (
       preExisting.length === 0 &&

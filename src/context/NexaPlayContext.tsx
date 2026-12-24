@@ -1818,6 +1818,7 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
   const autoZeroDrawIdsRef = useRef<Set<string>>(new Set());
   const healedCompletionIdsRef = useRef<Map<string, number>>(new Map());
   const healedSixtyDrawIdsRef = useRef<Map<string, number>>(new Map());
+  const [autoZeroRetryTick, setAutoZeroRetryTick] = useState(0);
   useEffect(() => {
     if (
       !autoLoopEnabled ||
@@ -1925,6 +1926,7 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    let retryTimerId: number | undefined;
     const triggerNowIfReady = () => {
       const now = getSyncedNowMs();
       if (now >= targetMs) {
@@ -1932,13 +1934,23 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
         if (!alreadyTried || now >= targetMs + 2_500) {
           autoZeroDrawIdsRef.current.add(openDraw.id);
           setAutoPlayDrawId(openDraw.id);
+          return true;
         }
+        // Schedule retry cleanly so a brief race right after 00:00 can never deadlock Ball #1
+        if (retryTimerId !== undefined) window.clearTimeout(retryTimerId);
+        retryTimerId = window.setTimeout(() => {
+          setAutoZeroRetryTick((t) => t + 1);
+        }, Math.max(250, targetMs + 2_550 - now));
         return true;
       }
       return false;
     };
 
-    if (triggerNowIfReady()) return;
+    if (triggerNowIfReady()) {
+      return () => {
+        if (retryTimerId !== undefined) window.clearTimeout(retryTimerId);
+      };
+    }
 
     const delayMs = Math.max(50, targetMs - getSyncedNowMs() + 40);
     const timer = window.setTimeout(() => {
@@ -1953,6 +1965,7 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       window.clearTimeout(timer);
+      if (retryTimerId !== undefined) window.clearTimeout(retryTimerId);
       window.removeEventListener('focus', onWakeCheck);
       document.removeEventListener('visibilitychange', onWakeCheck);
     };
@@ -1971,6 +1984,7 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
     initialUrlIntent.clientId,
     clients,
     clockSyncRevision,
+    autoZeroRetryTick,
   ]);
 
   // Autonomously ensure an open round always exists on every branch (after each completed draw or initial load)
@@ -2179,6 +2193,11 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
           msg.includes('Waiting for players to bet')
         ) {
           setAutoPlayDrawId(null);
+          if (msg.includes('Countdown 60s still running')) {
+            window.setTimeout(() => {
+              setAutoZeroRetryTick((t) => t + 1);
+            }, 2000);
+          }
           return;
         }
         consecutiveFailures += 1;
@@ -2188,6 +2207,10 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
         }
         autoZeroDrawIdsRef.current.delete(latestDraw.id);
         setAutoPlayDrawId(null);
+        // Self-heal stalled rounds automatically after brief mobile/network hiccups
+        window.setTimeout(() => {
+          setAutoZeroRetryTick((t) => t + 1);
+        }, 3000);
       }
     };
 
