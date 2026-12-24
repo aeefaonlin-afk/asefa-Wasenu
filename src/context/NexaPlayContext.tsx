@@ -2130,7 +2130,8 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
         latestDraw.status === 'completed' ||
         latestDraw.status === 'cancelled' ||
         latestDraw.drawnNumbers.length >= 20 ||
-        ((latestDraw.totalTickets ?? 0) <= 0 &&
+        (latestDraw.drawnNumbers.length === 0 &&
+          (latestDraw.totalTickets ?? 0) <= 0 &&
           manualAutoPlayDrawIdRef.current !== latestDraw.id)
       ) {
         setAutoPlayDrawId(null);

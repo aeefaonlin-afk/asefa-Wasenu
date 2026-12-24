@@ -476,6 +476,10 @@ export function PlayerBetView() {
 
   const observedOpenDrawIdsRef = useRef<Set<string>>(new Set());
   const dismissedCompletedIdsRef = useRef<Set<string>>(new Set());
+  const displayDrawIdRef = useRef<string>('');
+  const revealedCountRef = useRef<number>(0);
+  const lastDrawnCountRef = useRef<number>(0);
+  const lastHeldDrawObjRef = useRef<DrawRecord | null>(null);
   useEffect(() => {
     openDraws.forEach((d) => observedOpenDrawIdsRef.current.add(d.id));
   }, [openDraws]);
@@ -483,6 +487,9 @@ export function PlayerBetView() {
   const dismissCompletedRound = (completedId?: string | null) => {
     if (completedId) {
       dismissedCompletedIdsRef.current.add(completedId);
+    }
+    if (!completedId || lastHeldDrawObjRef.current?.id === completedId) {
+      lastHeldDrawObjRef.current = null;
     }
     setHeldCompletedDrawId((prev) =>
       !completedId || prev === completedId ? null : prev
@@ -514,23 +521,56 @@ export function PlayerBetView() {
     const completedId = latestBranchCompleted.id;
     if (dismissedCompletedIdsRef.current.has(completedId)) return;
 
-    const wasObservedLive = observedOpenDrawIdsRef.current.has(completedId);
+    // If another completed round is already actively counting out its 20 balls, do not hijack it
+    if (heldCompletedDrawId && heldCompletedDrawId !== completedId) {
+      return;
+    }
+
+    const wasObservedLive =
+      observedOpenDrawIdsRef.current.has(completedId) ||
+      displayDrawIdRef.current === completedId;
+    const isActivelyAnimatingThis =
+      displayDrawIdRef.current === completedId &&
+      lastDrawnCountRef.current > 0 &&
+      revealedCountRef.current < 20;
+    const hasTicketNow = hasUserTicketInDraw(latestBranchCompleted);
     const shouldHoldResults =
       wasObservedLive &&
-      (hasUserTicketInDraw(latestBranchCompleted) || (isOperatorSession && !playerPreviewMode));
+      (hasTicketNow ||
+        isActivelyAnimatingThis ||
+        (isOperatorSession && !playerPreviewMode));
+
     if (!shouldHoldResults) {
-      dismissedCompletedIdsRef.current.add(completedId);
+      if (!wasObservedLive) {
+        dismissedCompletedIdsRef.current.add(completedId);
+      }
       setHeldCompletedDrawId((prev) => (prev === completedId ? null : prev));
       return;
     }
 
+    lastHeldDrawObjRef.current = latestBranchCompleted;
     setHeldCompletedDrawId(completedId);
-    // Safety cap: allow sequential queue catchup + 5s results pause
+
+    // Runaway-tab fallback only: never interrupts a normal 40s draw + 5s summary
     const safetyTimer = window.setTimeout(() => {
       dismissCompletedRound(completedId);
-    }, 14_000);
+    }, 120_000);
     return () => window.clearTimeout(safetyTimer);
-  }, [latestBranchCompleted?.id, isOperatorSession, playerPreviewMode]);
+  }, [
+    latestBranchCompleted?.id,
+    heldCompletedDrawId,
+    isOperatorSession,
+    playerPreviewMode,
+  ]);
+
+  // Keep cached snapshot of the held completed draw fresh without ever dropping it mid-animation
+  useEffect(() => {
+    if (!heldCompletedDrawId) return;
+    const matched = scopedBranchDraws.find((d) => d.id === heldCompletedDrawId);
+    if (matched) {
+      lastHeldDrawObjRef.current = matched;
+    }
+  }, [heldCompletedDrawId, scopedBranchDraws]);
 
   // Clear local optimistic draw once superseded or marked completed in Firestore
   useEffect(() => {
@@ -546,8 +586,12 @@ export function PlayerBetView() {
   }, [draws, recentCreatedDraw, targetDraw]);
 
   const displayDraw = useMemo(() => {
-    if (heldCompletedDrawId && latestBranchCompleted?.id === heldCompletedDrawId) {
-      return latestBranchCompleted;
+    if (heldCompletedDrawId) {
+      const heldMatch = scopedBranchDraws.find((d) => d.id === heldCompletedDrawId);
+      if (heldMatch) return heldMatch;
+      if (lastHeldDrawObjRef.current?.id === heldCompletedDrawId) {
+        return lastHeldDrawObjRef.current;
+      }
     }
     if (selectedPlayDrawId) {
       const explicit = scopedBranchDraws.find((d) => d.id === selectedPlayDrawId);
@@ -555,13 +599,13 @@ export function PlayerBetView() {
     }
     if (targetDraw) return targetDraw;
     return null;
-  }, [heldCompletedDrawId, latestBranchCompleted, selectedPlayDrawId, scopedBranchDraws, targetDraw]);
+  }, [heldCompletedDrawId, selectedPlayDrawId, scopedBranchDraws, targetDraw]);
 
   const prevTargetDrawIdRef = useRef<string | null>(null);
   useEffect(() => {
     const nextOpenId = targetDraw?.id ?? null;
     if (nextOpenId && nextOpenId !== prevTargetDrawIdRef.current) {
-      if (prevTargetDrawIdRef.current !== null) {
+      if (prevTargetDrawIdRef.current !== null && !heldCompletedDrawId) {
         setSelectedNumbers([]);
         setCountdownZeroReached(false);
         setFeedRenderCap(30);
@@ -569,13 +613,13 @@ export function PlayerBetView() {
       }
       prevTargetDrawIdRef.current = nextOpenId;
     }
-    if (nextOpenId && selectedPlayDrawId) {
+    if (!heldCompletedDrawId && nextOpenId && selectedPlayDrawId) {
       const chosen = scopedBranchDraws.find((d) => d.id === selectedPlayDrawId);
       if (chosen?.status === 'completed') {
         setSelectedPlayDrawId('');
       }
     }
-  }, [targetDraw?.id, selectedPlayDrawId, scopedBranchDraws]);
+  }, [targetDraw?.id, selectedPlayDrawId, scopedBranchDraws, heldCompletedDrawId]);
 
   // Real drawn & historical indicators — defer heavy 80-number scan unless on Stats or Game grid
   const recentHotSet = useMemo(() => {
@@ -836,6 +880,9 @@ export function PlayerBetView() {
   const stageHeroRef = useRef<HTMLDivElement | null>(null);
   const rackSlotRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const lastObservedDrawIdRef = useRef<string>('');
+  displayDrawIdRef.current = currentDrawId;
+  revealedCountRef.current = revealedCount;
+  lastDrawnCountRef.current = totalDrawnCount;
 
   useEffect(() => {
     if (lastObservedDrawIdRef.current !== currentDrawId) {
@@ -1052,9 +1099,13 @@ export function PlayerBetView() {
 
   const displayDrawHasMyTicket = displayDraw ? hasUserTicketInDraw(displayDraw) : false;
   const isOperatorLiveTheater = isOperatorSession && !playerPreviewMode;
+  const isHeldCompletedActive = Boolean(
+    heldCompletedDrawId && displayDraw?.id === heldCompletedDrawId
+  );
   const rawDrawInProgress = Boolean(
     displayDraw &&
-      (displayDraw.status === 'completed' ||
+      (isHeldCompletedActive ||
+        displayDraw.status === 'completed' ||
         liveDrawnNumbers.length > 0 ||
         (displayDrawHasServerCommittedBets &&
           countdownZeroReached &&
@@ -1064,11 +1115,12 @@ export function PlayerBetView() {
 
   // Strict lock: players ALWAYS see the 1–80 picking grid (including right after depositing money)
   // until they pick numbers, place their bet, AND the full 60s countdown finishes.
-  // Only then does the screen transition to the 1–20 draw screen.
-  // Operators on the counter console still see actively drawing/completed rounds live.
+  // Only then does the screen transition to the 1–20 draw screen — and once held, it NEVER closes
+  // until all 20 balls finish counting and the 5-second Result card timer completes.
   const isDrawStage = Boolean(
     rawDrawInProgress &&
-      (displayDrawHasMyTicket ||
+      (isHeldCompletedActive ||
+        displayDrawHasMyTicket ||
         (isOperatorLiveTheater &&
           (displayDraw?.status === 'completed' || liveDrawnNumbers.length > 0)))
   );
