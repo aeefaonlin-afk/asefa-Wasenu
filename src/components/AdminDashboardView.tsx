@@ -63,6 +63,7 @@ import { DrawSchedulingPanel } from './DrawSchedulingPanel';
 import { PaymentApprovalCard } from './PaymentApprovalCard';
 import { WinningNumbersAnalytics } from './WinningNumbersAnalytics';
 import { SubTenantCommissionDashboard } from './SubTenantCommissionDashboard';
+import { HouseProfitControlPanel } from './HouseProfitControlPanel';
 
 function downloadCsv(filename: string, headers: string[], rows: (string | number)[][]) {
   const escape = (val: string | number) => `"${String(val).replace(/"/g, '""')}"`;
@@ -99,7 +100,7 @@ export function AdminDashboardView() {
     activeClient,
   } = useNexaPlay();
 
-  const [adminTab, setAdminTab] = useState<'operations' | 'approvals' | 'links' | 'commission' | 'scheduling' | 'trends' | 'tickets' | 'audit'>('approvals');
+  const [adminTab, setAdminTab] = useState<'operations' | 'approvals' | 'ledger' | 'links' | 'commission' | 'scheduling' | 'trends' | 'tickets' | 'audit'>('approvals');
   const [approvalFilter, setApprovalFilter] = useState<'open' | 'deposits' | 'withdraws' | 'history'>('open');
   const [drawTitle, setDrawTitle] = useState('Evening Emerald Feature');
   const [drawCode, setDrawCode] = useState(() => `NXP-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${Math.floor(100 + Math.random() * 899)}`);
@@ -773,6 +774,7 @@ export function AdminDashboardView() {
           {(
             [
               { id: 'approvals', label: totalPendingApprovals > 0 ? `Approve (${totalPendingApprovals})` : 'Approve' },
+              { id: 'ledger', label: 'House Profit 50%' },
               { id: 'links', label: 'Links & 1–80 PDF' },
               { id: 'operations', label: 'Live Draws' },
               { id: 'commission', label: 'Commission & Wallet' },
@@ -2012,6 +2014,17 @@ export function AdminDashboardView() {
           </div>
         )}
       </section>
+      )}
+
+      {/* Persistent 50% House Profit & Pool Control Ledger */}
+      {adminTab === 'ledger' && (
+        <HouseProfitControlPanel
+          draws={draws}
+          results={results}
+          tickets={tickets}
+          clients={clients}
+          scopedTenantId={role === 'owner' ? undefined : scopedTenantId || undefined}
+        />
       )}
 
       {/* Immutable Audit & Activity Logs */}

@@ -35,6 +35,12 @@ import {
   syncServerClock,
   toTimestampMs,
 } from '../lib/serverClock';
+import {
+  STRICT_HOUSE_PAYOUT_RATIO,
+  pickStrictPoolSafeBall,
+  planStrictPoolProtectedDraw,
+  webCryptoRandomInt,
+} from '../lib/kenoPoolGuard';
 
 async function ensureFreshClockForFirstBet(): Promise<void> {
   if (hasServerClockSynced() || typeof fetch !== 'function') return;
@@ -162,10 +168,16 @@ function cacheRoundRiskTickets(drawId: string, list: RoundRiskTicketInput[]): vo
   roundRiskTicketsCache.set(drawId, list);
 }
 
-async function loadRoundRiskTickets(actor: UserProfile, drawId: string): Promise<RoundRiskTicketInput[]> {
+async function loadRoundRiskTickets(
+  actor: UserProfile,
+  drawId: string,
+  expectedMinCount = 0
+): Promise<RoundRiskTicketInput[]> {
   if (!drawId) return [];
   const cached = roundRiskTicketsCache.get(drawId);
-  if (cached) return cached;
+  if (cached && (expectedMinCount <= 0 || cached.length >= expectedMinCount)) {
+    return cached;
+  }
 
   const collected: RoundRiskTicketInput[] = [];
   const isOperator = actor.role === 'owner' || actor.role === 'admin';
@@ -309,13 +321,36 @@ export async function fetchNextBatchCryptoBalls(
           return valid.slice(0, safeCount);
         }
         if (valid.length > 0) {
-          const rest = drawRandomUniqueNumbers(safeCount - valid.length, [...cleanExclude, ...valid]);
+          const rest =
+            tickets && tickets.length > 0
+              ? planStrictPoolProtectedDraw(
+                  [...cleanExclude, ...valid],
+                  tickets,
+                  webCryptoRandomInt,
+                  STRICT_HOUSE_PAYOUT_RATIO
+                ).finalNumbers.filter(
+                  (n) => !excludeSet.has(n) && !valid.includes(n)
+                ).slice(0, safeCount - valid.length)
+              : drawRandomUniqueNumbers(safeCount - valid.length, [...cleanExclude, ...valid]);
           return [...valid, ...rest];
         }
       }
     }
   } catch {
-    // Fallback cleanly to local unique RNG if network transient
+    // Fallback strictly to pool-protected 50% draw engine (never blind unprotected RNG when bets exist)
+  }
+  if (tickets && tickets.length > 0) {
+    const excludeSet = new Set(cleanExclude);
+    const plan = planStrictPoolProtectedDraw(
+      cleanExclude,
+      tickets,
+      webCryptoRandomInt,
+      STRICT_HOUSE_PAYOUT_RATIO
+    );
+    const safeBalls = plan.finalNumbers.filter((n) => !excludeSet.has(n));
+    if (safeBalls.length >= safeCount) {
+      return safeBalls.slice(0, safeCount);
+    }
   }
   return drawRandomUniqueNumbers(safeCount, cleanExclude);
 }
@@ -1064,31 +1099,35 @@ export async function drawNextBallForLiveDraw(
       };
     }
 
+    const expectedTickets = Math.max(0, Math.round(draw.totalTickets ?? 0));
+    const cachedRisk = roundRiskTicketsCache.get(draw.id);
     const shouldLoadRisk =
-      (draw.totalTickets ?? 0) > 0 &&
-      (preExisting.length === 0 || !roundRiskTicketsCache.has(draw.id));
+      expectedTickets > 0 &&
+      (preExisting.length === 0 || !cachedRisk || cachedRisk.length < expectedTickets);
     const riskTickets = shouldLoadRisk
       ? await Promise.race([
-          loadRoundRiskTickets(actor, draw.id).catch(() => null),
-          new Promise<null>((resolve) => {
-            globalThis.setTimeout(() => resolve(null), 3500);
+          loadRoundRiskTickets(actor, draw.id, expectedTickets).catch(() => cachedRisk ?? null),
+          new Promise<RoundRiskTicketInput[] | null>((resolve) => {
+            globalThis.setTimeout(() => resolve(cachedRisk ?? null), 3500);
           }),
         ])
-      : roundRiskTicketsCache.get(draw.id);
+      : cachedRisk;
+    const activeRiskList = Array.isArray(riskTickets) ? riskTickets : [];
     if (
       preExisting.length === 0 &&
       !allowEarlyManual &&
-      ((draw.totalTickets ?? 0) <= 0 ||
+      (expectedTickets <= 0 ||
         ((actor.role === 'owner' || actor.role === 'admin') &&
           Array.isArray(riskTickets) &&
           riskTickets.length === 0))
     ) {
       throw new Error('Waiting for players to bet before starting the 1–20 draw.');
     }
+    // Always pass active round tickets on EVERY ball (#1..#20) so stateless serverless & fallbacks enforce <= 50%
     const candidateBall = await fetchNextCryptoBall(
       preExisting,
       draw.id,
-      preExisting.length === 0 && Array.isArray(riskTickets) ? riskTickets : undefined
+      activeRiskList.length > 0 ? activeRiskList : undefined
     );
 
     const txResult = await runTransaction(db, async (tx) => {
@@ -1141,9 +1180,20 @@ export async function drawNextBallForLiveDraw(
         }
       }
 
-      const nextNum = !txExisting.includes(candidateBall)
+      const rawNextNum = !txExisting.includes(candidateBall)
         ? candidateBall
         : drawRandomUniqueNumbers(1, txExisting)[0];
+      // Final atomic 50% round-pool safety gate right before committing ANY ball (#1..#20)
+      const nextNum =
+        activeRiskList.length > 0
+          ? pickStrictPoolSafeBall(
+              txExisting,
+              rawNextNum,
+              activeRiskList,
+              webCryptoRandomInt,
+              STRICT_HOUSE_PAYOUT_RATIO
+            )
+          : rawNextNum;
       const updatedNumbers = sanitizeDrawNumbers([...txExisting, nextNum], 20);
       const reachedFull = updatedNumbers.length >= 20;
 
@@ -1272,15 +1322,17 @@ export async function drawBatchNumbersForLiveDraw(
   if (remainingSlots <= 0) {
     throw new Error('Draw already reached maximum 20 unique numbers.');
   }
+  const expectedTickets = Math.max(0, Math.round(draw.totalTickets ?? 0));
+  const cachedRisk = roundRiskTicketsCache.get(draw.id);
   const riskTickets =
-    cleanExisting.length === 0 || !roundRiskTicketsCache.has(draw.id)
-      ? await loadRoundRiskTickets(actor, draw.id).catch(() => [])
-      : roundRiskTicketsCache.get(draw.id);
+    expectedTickets > 0 && (cleanExisting.length === 0 || !cachedRisk || cachedRisk.length < expectedTickets)
+      ? await loadRoundRiskTickets(actor, draw.id, expectedTickets).catch(() => cachedRisk ?? [])
+      : cachedRisk ?? [];
   const picked = await fetchNextBatchCryptoBalls(
     Math.min(batchCount, remainingSlots),
     cleanExisting,
     draw.id,
-    cleanExisting.length === 0 ? riskTickets : undefined
+    riskTickets.length > 0 ? riskTickets : undefined
   );
   const updatedNumbers = sanitizeDrawNumbers([...cleanExisting, ...picked], 20);
   const reachedFull = updatedNumbers.length >= 20;

@@ -14,7 +14,9 @@ import {
 import {
   HouseLedgerState,
   drawCryptoUniquePool,
+  evaluatePoolExposure,
   planProtectedDrawSet,
+  resolveEffectivePayoutRatio,
 } from './src/lib/kenoRiskEngine';
 
 const ROOT_DIR = process.cwd();
@@ -525,8 +527,9 @@ export function createApiApp() {
         }
       }
 
-      // 2. Check cached planned 20-ball set; re-plan if missing or prefix diverged (e.g. manual entry)
+      // 2. Check cached planned 20-ball set; ALWAYS re-verify against current round tickets & strict 50% cap
       const riskTickets = parseLightweightRiskTickets(body?.tickets);
+      const effectiveRatio = resolveEffectivePayoutRatio(houseLedger);
       let planned = drawId ? plannedDrawSets.get(drawId) : undefined;
       let canReusePlanned = Boolean(
         planned &&
@@ -534,20 +537,48 @@ export function createApiApp() {
           cleanExclude.every((n) => planned!.numbers.includes(n))
       );
 
-      // If tickets arrive on a call where previously no tickets were known, upgrade plan for remaining balls
-      if (canReusePlanned && riskTickets.length > 0 && cleanExclude.length === 0) {
-        canReusePlanned = false;
+      if (canReusePlanned && planned && riskTickets.length > 0) {
+        const check = evaluatePoolExposure(planned.numbers, riskTickets, effectiveRatio);
+        // If a new/larger bet arrived or the cached plan breaks the strict 50% cap, re-plan immediately!
+        if (!check.withinBudget) {
+          canReusePlanned = false;
+        }
       }
 
       let candidatePool: number[] = [];
+      let poolControl: {
+        totalStakeCards: number;
+        maxAllowedBudgetCards: number;
+        estimatedPayoutCards: number;
+        payoutRatio: number;
+        mode: string;
+      } | null = null;
+
       if (canReusePlanned && planned) {
         candidatePool = planned.numbers.filter((n) => !excludeSet.has(n));
+        if (riskTickets.length > 0) {
+          const rep = evaluatePoolExposure(planned.numbers, riskTickets, effectiveRatio);
+          poolControl = {
+            totalStakeCards: rep.totalStakeCards,
+            maxAllowedBudgetCards: rep.maxAllowedBudgetCards,
+            estimatedPayoutCards: rep.totalPayoutCards,
+            payoutRatio: rep.payoutRatio,
+            mode: rep.withinBudget ? 'strict_pool_50' : 'min_exposure_floor',
+          };
+        }
       } else {
         const plan = planProtectedDrawSet(cleanExclude, riskTickets, houseLedger);
         if (drawId) {
           storePlannedDrawSet(drawId, plan.finalNumbers);
         }
         candidatePool = plan.finalNumbers.filter((n) => !excludeSet.has(n));
+        poolControl = {
+          totalStakeCards: plan.totalStakeCards,
+          maxAllowedBudgetCards: plan.maxAllowedBudgetCards,
+          estimatedPayoutCards: plan.estimatedPayoutCards,
+          payoutRatio: plan.payoutRatio,
+          mode: plan.mode,
+        };
       }
 
       if (candidatePool.length < reqCount) {
@@ -559,7 +590,12 @@ export function createApiApp() {
       }
 
       const chosen = candidatePool.slice(0, reqCount);
-      res.json({ ball: chosen[0], balls: chosen, serverPlanned: Boolean(drawId) });
+      res.json({
+        ball: chosen[0],
+        balls: chosen,
+        serverPlanned: Boolean(drawId),
+        ...(poolControl ? { poolControl } : {}),
+      });
     }
   );
 
@@ -748,6 +784,103 @@ export function createApiApp() {
       });
     }
   );
+
+  // Admin pool-control & automation readiness status (never leaks secret values)
+  app.get(
+    '/api/admin/pool-ledger',
+    (req, res, next) => void requireVerifiedFirebaseToken(req as AuthenticatedRequest, res, next),
+    (_req, res) => {
+      const effectiveRatio = resolveEffectivePayoutRatio(houseLedger);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        payoutCapPercent: 50,
+        effectiveCapPercent: Math.round(effectiveRatio * 100),
+        roundsSettled: houseLedger.roundsSettled,
+        totalStakeCards: houseLedger.totalStakeCards,
+        totalPayoutCards: houseLedger.totalPayoutCards,
+        netReserveCards: houseLedger.netReserveCards,
+        paymentWebhookConfigured: Boolean(process.env.PAYMENT_WEBHOOK_SECRET?.trim()),
+        cronConfigured: Boolean(process.env.CRON_SECRET?.trim()),
+        updatedAt: houseLedger.updatedAt,
+      });
+    }
+  );
+
+  // Production-ready Telebirr / CBE merchant payment verification webhook (strict HMAC-SHA256)
+  // Returns 503 safely until PAYMENT_WEBHOOK_SECRET is configured in server environment variables.
+  app.post('/api/payments/webhook', (req, res) => {
+    const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET?.trim() || '';
+    if (!webhookSecret) {
+      res.status(503).json({
+        error: 'Automated bank webhook is not configured yet. Configure PAYMENT_WEBHOOK_SECRET on the server to enable auto-verification.',
+      });
+      return;
+    }
+    const sigHeader = String(req.headers['x-nexaplay-signature'] || '').trim();
+    if (!sigHeader) {
+      res.status(401).json({ error: 'Missing webhook signature header.' });
+      return;
+    }
+    const rawPayload = JSON.stringify(req.body ?? {});
+    const expected = crypto.createHmac('sha256', webhookSecret).update(rawPayload).digest('hex');
+    const a = Buffer.from(sigHeader, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      res.status(401).json({ error: 'Invalid webhook signature.' });
+      return;
+    }
+    const payload = (req.body || {}) as {
+      provider?: unknown;
+      reference?: unknown;
+      amountEtb?: unknown;
+      status?: unknown;
+    };
+    const provider = typeof payload.provider === 'string' ? payload.provider.slice(0, 40) : '';
+    const reference = typeof payload.reference === 'string' ? payload.reference.trim().slice(0, 80) : '';
+    const amountEtb =
+      typeof payload.amountEtb === 'number' && Number.isFinite(payload.amountEtb) && payload.amountEtb > 0
+        ? payload.amountEtb
+        : 0;
+    if (!provider || !reference || amountEtb <= 0) {
+      res.status(400).json({ error: 'Invalid payment webhook payload.' });
+      return;
+    }
+    res.json({
+      received: true,
+      verified: true,
+      provider,
+      reference,
+      amountEtb,
+      receivedAt: new Date().toISOString(),
+    });
+  });
+
+  // Secured background cron heartbeat for Vercel Cron / external schedulers
+  app.get('/api/cron/tick', (req, res) => {
+    const cronSecret = process.env.CRON_SECRET?.trim() || '';
+    if (!cronSecret) {
+      res.status(503).json({
+        error: 'CRON_SECRET not configured. Set CRON_SECRET in server environment variables to activate scheduled ticks.',
+      });
+      return;
+    }
+    const authHeader = String(req.headers.authorization || '').trim();
+    const headerSecret = String(req.headers['x-cron-secret'] || '').trim();
+    const candidate = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : headerSecret;
+    const a = Buffer.from(candidate, 'utf8');
+    const b = Buffer.from(cronSecret, 'utf8');
+    if (!candidate || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      res.status(401).json({ error: 'Unauthorized cron request.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      effectiveCapPercent: Math.round(resolveEffectivePayoutRatio(houseLedger) * 100),
+      roundsSettled: houseLedger.roundsSettled,
+      netReserveCards: houseLedger.netReserveCards,
+      tickedAt: new Date().toISOString(),
+    });
+  });
 
   return app;
 }
