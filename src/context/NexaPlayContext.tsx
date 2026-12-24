@@ -2099,6 +2099,10 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
     drawId: '',
     completedAtMs: 0,
   });
+  const drawStartedAtRef = useRef<{ drawId: string; startedAtMs: number }>({
+    drawId: '',
+    startedAtMs: 0,
+  });
 
   useEffect(() => {
     if (!autoPlayDrawId || !authReady || !firebaseUser) {
@@ -2142,23 +2146,48 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      const targetCycleMs = Math.max(2.0, autoPlayIntervalSec) * 1000;
-      const paceFloorMs = Math.max(1500, Math.round(targetCycleMs * 0.85));
+      // Track start timestamp of Ball #1 so 20 balls strictly span >= 40 seconds (2s x 20 = 40s)
+      if (drawStartedAtRef.current.drawId !== latestDraw.id) {
+        const existingDrawnCount = latestDraw.drawnNumbers.length;
+        const estimatedStartMs = Date.now() - existingDrawnCount * 2000;
+        drawStartedAtRef.current = {
+          drawId: latestDraw.id,
+          startedAtMs: estimatedStartMs,
+        };
+      }
+
+      const targetCycleMs = Math.max(2000, Math.round(Math.max(2.0, autoPlayIntervalSec) * 1000));
+      const paceFloorMs = targetCycleMs;
       const sameSelfTabRecent =
         lastSelfStepRef.current.drawId === latestDraw.id &&
         lastSelfStepRef.current.completedAtMs > 0;
-      // Multi-tab pace guard only when another tab/device drove the previous ball
       const lastUpdMs = toMsShared(latestDraw.updatedAt);
       const elapsedSinceUpd = lastUpdMs ? Date.now() - lastUpdMs : 9999;
       if (
+        latestDraw.drawnNumbers.length > 0 &&
         !sameSelfTabRecent &&
         lastUpdMs &&
-        latestDraw.drawnNumbers.length > 0 &&
-        elapsedSinceUpd > 0 &&
+        elapsedSinceUpd >= 0 &&
         elapsedSinceUpd < paceFloorMs
       ) {
-        scheduleNext(Math.max(80, targetCycleMs - elapsedSinceUpd));
+        scheduleNext(Math.max(100, targetCycleMs - elapsedSinceUpd));
         return;
+      }
+      if (sameSelfTabRecent && latestDraw.drawnNumbers.length > 0) {
+        const elapsedSinceSelf = Date.now() - lastSelfStepRef.current.completedAtMs;
+        if (elapsedSinceSelf < targetCycleMs) {
+          scheduleNext(Math.max(80, targetCycleMs - elapsedSinceSelf));
+          return;
+        }
+      }
+
+      // Strict 40-second round floor: Ball #20 waits until >= 38s have passed so 20/20 settles at >= 40s
+      if (latestDraw.drawnNumbers.length === 19) {
+        const remainingTo40s = drawStartedAtRef.current.startedAtMs + 38_000 - Date.now();
+        if (remainingTo40s > 50) {
+          scheduleNext(remainingTo40s);
+          return;
+        }
       }
 
       const stepStartedMs = Date.now();
@@ -2182,9 +2211,9 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
           setAutoPlayDrawId(null);
           return;
         }
+        // Always hold a full 2.0s cycle per ball (subtracting at most 100ms for smooth handoff, never below 1.9s)
         const apiElapsedMs = completedNowMs - stepStartedMs;
-        // Schedule next draw ~1.65-1.85s after write finishes so next ball arrives ~2.0s after this one (all 20 in ~40s < 60s)
-        scheduleNext(Math.max(1500, targetCycleMs - Math.min(apiElapsedMs, 350)));
+        scheduleNext(Math.max(1900, targetCycleMs - Math.min(apiElapsedMs, 100)));
       } catch (err) {
         if (cancelled) return;
         const msg = err instanceof Error ? err.message : '';

@@ -218,15 +218,15 @@
 }
 
 .keno-ring-fill {
-  animation: kenoRingFill 1.94s linear forwards;
+  animation: kenoRingFill 2s linear forwards;
 }
 
 .keno-ball-emerge {
-  animation: kenoChamberEmerge 0.78s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: kenoChamberEmerge 0.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .keno-first-ball-burst {
-  animation: kenoFirstBallBurst 0.78s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: kenoFirstBallBurst 0.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .keno-pocket-settle {

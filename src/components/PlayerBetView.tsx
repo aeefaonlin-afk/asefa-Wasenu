@@ -823,8 +823,9 @@ export function PlayerBetView() {
   const currentDrawId = displayDraw?.id || '';
   const totalDrawnCount = liveDrawnNumbers.length;
 
-  // Strict one-by-one 2.0s Sequential Reveal Queue + real DOM coordinate glide (never drops/cuts off balls 1..20)
+  // Strict one-by-one 2.0s Sequential Reveal Queue (2s x 20 = 40s exact) + real DOM coordinate glide
   const [revealedCount, setRevealedCount] = useState<number>(0);
+  const [ballSubSec, setBallSubSec] = useState<number>(0);
   const [activeRevealPhase, setActiveRevealPhase] = useState<'idle' | 'spotlight' | 'gliding'>('idle');
   const [glideFlightDelta, setGlideFlightDelta] = useState<{
     dx: number;
@@ -866,6 +867,7 @@ export function PlayerBetView() {
       setActiveRevealPhase('idle');
       setGlideFlightDelta(null);
       setGlideArmed(false);
+      setBallSubSec(0);
       return;
     }
 
@@ -876,6 +878,13 @@ export function PlayerBetView() {
     setActiveRevealPhase('spotlight');
     setGlideFlightDelta(null);
     setGlideArmed(false);
+    setBallSubSec(0);
+
+    // Tick halfway through the 2.0s ball slot so the 00s / 40s clock advances cleanly second by second
+    const halfSecTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      setBallSubSec(1);
+    }, 1000);
 
     const launchTimer = window.setTimeout(() => {
       if (cancelled) return;
@@ -908,18 +917,21 @@ export function PlayerBetView() {
           setGlideArmed(true);
         });
       });
-    }, 800);
+    }, 500);
 
+    // Exact 2000ms per ball so 20 balls always complete in a full 40 seconds (2s x 20 = 40s)
     const settleTimer = window.setTimeout(() => {
       if (cancelled) return;
       setActiveRevealPhase('idle');
       setGlideFlightDelta(null);
       setGlideArmed(false);
+      setBallSubSec(0);
       setRevealedCount((prev) => Math.max(prev, activeBallIndex + 1));
-    }, 1940);
+    }, 2000);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(halfSecTimer);
       window.clearTimeout(launchTimer);
       window.clearTimeout(settleTimer);
       if (raf1) window.cancelAnimationFrame(raf1);
@@ -928,6 +940,7 @@ export function PlayerBetView() {
   }, [currentDrawId, activeBallIndex]);
 
   const effectiveSettledCount = Math.min(totalDrawnCount, revealedCount);
+  const drawElapsedSeconds = Math.min(40, effectiveSettledCount * 2 + (activeBallIndex >= 0 ? ballSubSec : 0));
   const rackBalls = liveDrawnNumbers.slice(0, effectiveSettledCount);
   const showCompletionSummary =
     totalDrawnCount >= 20 && effectiveSettledCount >= 20;
@@ -2351,19 +2364,36 @@ export function PlayerBetView() {
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono tabular-nums pt-0.5">
-                      {selectedSpotTiers.length === 1 ? (
-                        <span className="text-[#00A859] font-extrabold">
-                          X{selectedSpotTiers[0].multiplier}
-                        </span>
-                      ) : (
-                        selectedSpotTiers.map((tier) => (
-                          <span key={tier.hits} className="text-slate-300">
-                            {tier.hits}→<span className="text-[#00A859] font-extrabold">X{tier.multiplier}</span>
-                          </span>
-                        ))
-                      )}
-                    </div>
+                    {selectedSpotTiers.length > 0 && (() => {
+                      const maxTier = selectedSpotTiers[selectedSpotTiers.length - 1];
+                      const maxWinEtb = ratePerEtb > 0 ? maxTier.payoutCards / ratePerEtb : maxTier.payoutCards;
+                      return (
+                        <div className="space-y-1.5 pt-1 border-t border-white/10">
+                          <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                            <span className="text-slate-300">
+                              Bet <strong className="text-white">{formatEtbDisplay(stakeEtb)} ETB</strong> · Win Payouts
+                            </span>
+                            <span className="font-extrabold text-[#FDE68A]">
+                              Max: {formatEtbDisplay(maxWinEtb)} ETB
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono tabular-nums">
+                            {selectedSpotTiers.map((tier) => {
+                              const winEtb = ratePerEtb > 0 ? tier.payoutCards / ratePerEtb : tier.payoutCards;
+                              return (
+                                <span
+                                  key={tier.hits}
+                                  className="px-1.5 py-0.5 rounded bg-[#0E241A] border border-emerald-500/30 text-slate-200 whitespace-nowrap"
+                                >
+                                  {tier.hits}h <span className="text-emerald-400 font-bold">X{tier.multiplier}</span>{' '}
+                                  <span className="text-[#FDE68A] font-extrabold">{formatEtbDisplay(winEtb)} ETB</span>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               )}
@@ -2411,14 +2441,14 @@ export function PlayerBetView() {
                   </div>
                   <span className="font-bold text-[#FDE68A]">
                     {showCompletionSummary
-                      ? 'Settled'
+                      ? '40s / 40s · Settled'
                       : activeBallIndex >= 0 && activeBallIndex + 1 < 20
-                        ? `Next: #${String(activeBallIndex + 2).padStart(2, '0')} / 20`
+                        ? `${String(drawElapsedSeconds).padStart(2, '0')}s / 40s · Next #${String(activeBallIndex + 2).padStart(2, '0')}`
                         : activeBallIndex === 19
-                          ? 'Finalizing #20'
+                          ? `${String(drawElapsedSeconds).padStart(2, '0')}s / 40s · #20`
                           : effectiveSettledCount < 20
-                            ? `Next: #${String(effectiveSettledCount + 1).padStart(2, '0')} / 20`
-                            : 'Finalizing #20'}
+                            ? `${String(drawElapsedSeconds).padStart(2, '0')}s / 40s · Next #${String(effectiveSettledCount + 1).padStart(2, '0')}`
+                            : '40s / 40s · Finalizing'}
                   </span>
                 </div>
                 <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">
@@ -2615,7 +2645,7 @@ export function PlayerBetView() {
                                         ? `translate3d(${glideFlightDelta.dx}px, ${glideFlightDelta.dy}px, 0) scale(${glideFlightDelta.scale})`
                                         : 'translate3d(0px, 0px, 0) scale(1)',
                                       transition:
-                                        'transform 1100ms cubic-bezier(0.22, 0.86, 0.36, 1), box-shadow 1100ms ease',
+                                        'transform 1450ms cubic-bezier(0.25, 0.78, 0.3, 1), box-shadow 1450ms ease',
                                       willChange: 'transform',
                                       zIndex: 40,
                                     }
@@ -3134,6 +3164,25 @@ export function PlayerBetView() {
                     MAX
                   </button>
                 </section>
+
+                {selectedSpotTiers.length > 0 && (() => {
+                  const minTier = selectedSpotTiers[0];
+                  const maxTier = selectedSpotTiers[selectedSpotTiers.length - 1];
+                  const minWinEtb = ratePerEtb > 0 ? minTier.payoutCards / ratePerEtb : minTier.payoutCards;
+                  const maxWinEtb = ratePerEtb > 0 ? maxTier.payoutCards / ratePerEtb : maxTier.payoutCards;
+                  return (
+                    <div className="rounded-lg border border-emerald-500/35 bg-[#0E241A]/90 px-3 py-2 flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
+                      <span className="text-emerald-200 font-semibold truncate">
+                        If You Win ({selectedNumbers.length} {selectedNumbers.length === 1 ? 'pick' : 'picks'} · {formatEtbDisplay(stakeEtb)} ETB)
+                      </span>
+                      <span className="text-[#FDE68A] font-extrabold whitespace-nowrap shrink-0">
+                        {minTier.hits === maxTier.hits
+                          ? `${formatEtbDisplay(maxWinEtb)} ETB`
+                          : `${formatEtbDisplay(minWinEtb)} – ${formatEtbDisplay(maxWinEtb)} ETB`}
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 {(() => {
                   const isBetClosed = Boolean(
