@@ -1399,6 +1399,38 @@ interface ServerSettlementResponse {
   settlementHash: string;
 }
 
+async function fetchValidateSettleWithTimeout(
+  idToken: string,
+  body: Record<string, unknown>,
+  timeoutMs = 8000
+): Promise<{ res: Response; payload: Partial<ServerSettlementResponse> & { error?: string } }> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch('/api/draws/validate-settle', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Server validation timed out. Retrying automatically.');
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+  const payload = (await res.json().catch(() => ({}))) as Partial<ServerSettlementResponse> & {
+    error?: string;
+  };
+  return { res, payload };
+}
+
 export async function completeAndVerifyDraw(
   actor: UserProfile,
   draw: DrawRecord
@@ -1458,22 +1490,11 @@ export async function completeAndVerifyDraw(
     });
 
     const idToken = await currentUser.getIdToken();
-    const res = await fetch('/api/draws/validate-settle', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify({
-        drawId: draw.id,
-        drawnNumbers: sanitizeDrawNumbers(draw.drawnNumbers, 20),
-        tickets: ticketInputs,
-      }),
+    const { res, payload } = await fetchValidateSettleWithTimeout(idToken, {
+      drawId: draw.id,
+      drawnNumbers: sanitizeDrawNumbers(draw.drawnNumbers, 20),
+      tickets: ticketInputs,
     });
-
-    const payload = (await res.json().catch(() => ({}))) as Partial<ServerSettlementResponse> & {
-      error?: string;
-    };
     if (!res.ok || !Array.isArray(payload.finalNumbers) || !Array.isArray(payload.evaluatedTickets)) {
       throw new Error(payload.error || `Server validation failed (${res.status}).`);
     }
@@ -1522,12 +1543,12 @@ export async function completeAndVerifyDraw(
       if (!userSnap || !userSnap.exists()) return;
       const userRef = userSnap.ref;
       const uData = userSnap.data() as UserProfile;
-      const rawPrevReward = typeof uData.rewardBalance === 'number' && Number.isFinite(uData.rewardBalance) ? uData.rewardBalance : 0;
-      const rawPrevWinnings = typeof uData.totalWinningsCards === 'number' && Number.isFinite(uData.totalWinningsCards) ? uData.totalWinningsCards : 0;
-      const prevRewardInt = Math.max(0, Math.round(rawPrevReward));
-      const prevWinningsInt = Math.max(0, Math.round(rawPrevWinnings));
+      const rawPrevReward = typeof uData.rewardBalance === 'number' && Number.isFinite(uData.rewardBalance) ? Math.max(0, uData.rewardBalance) : 0;
+      const rawPrevWinnings = typeof uData.totalWinningsCards === 'number' && Number.isFinite(uData.totalWinningsCards) ? Math.max(0, uData.totalWinningsCards) : 0;
+      const prevRewardInt = Math.round(rawPrevReward);
+      const prevWinningsInt = Math.round(rawPrevWinnings);
       const cappedPerRule = isOperator ? roundedAdd : Math.min(500_000, roundedAdd);
-      const maxHeadroom = Math.max(0, 1_000_000_000 - Math.max(prevRewardInt, prevWinningsInt));
+      const maxHeadroom = Math.max(0, 1_000_000_000 - Math.max(Math.ceil(rawPrevReward), Math.ceil(rawPrevWinnings)));
       const actualAdd = Math.min(cappedPerRule, maxHeadroom);
       if (actualAdd <= 0) return;
       const useAtomicIncrement =
@@ -1538,11 +1559,17 @@ export async function completeAndVerifyDraw(
         uid,
         ref: userRef,
         rewardAdd: actualAdd,
-        nextRewardBalance: prevRewardInt + actualAdd,
-        nextTotalWinnings: prevWinningsInt + actualAdd,
+        nextRewardBalance: useAtomicIncrement
+          ? prevRewardInt + actualAdd
+          : Math.round((rawPrevReward + actualAdd) * 100) / 100,
+        nextTotalWinnings: useAtomicIncrement
+          ? prevWinningsInt + actualAdd
+          : Math.round((rawPrevWinnings + actualAdd) * 100) / 100,
         useAtomicIncrement,
       });
     });
+
+    const creditedUids = new Set(userCreditUpdates.map((u) => u.uid));
 
     let currentBatch = writeBatch(db);
     let currentBatchCount = 0;
@@ -1620,7 +1647,9 @@ export async function completeAndVerifyDraw(
         payoutCards: evalTicket.payoutCards,
         validatedByServer: true,
         validationHash: settlementHash,
-        autoCredited: entry.data.autoCredited || evalTicket.payoutCards > 0,
+        autoCredited:
+          Boolean(entry.data.autoCredited) ||
+          (evalTicket.payoutCards > 0 && creditedUids.has(evalTicket.userId)),
         redeemed: entry.data.redeemed ?? false,
         status: 'evaluated',
         updatedAt: serverTimestamp(),
@@ -1762,7 +1791,10 @@ export async function claimCompletedRoundOwnTickets(
 
   ticketsSnap.forEach((tDoc) => {
     const tData = tDoc.data() as DigitalTicket;
-    if (tData.drawId !== draw.id || tData.status !== 'active') return;
+    if (tData.drawId !== draw.id) return;
+    const isUncreditedEvaluatedWin =
+      tData.status === 'evaluated' && (tData.payoutCards ?? 0) > 0 && !tData.autoCredited;
+    if (tData.status !== 'active' && !isUncreditedEvaluatedWin) return;
     ticketDocsById.set(tDoc.id, { ref: tDoc.ref, data: tData });
     ticketInputs.push({
       id: tData.id,
@@ -1778,21 +1810,11 @@ export async function claimCompletedRoundOwnTickets(
   if (ticketInputs.length === 0) return 0;
 
   const idToken = await auth.currentUser.getIdToken();
-  const res = await fetch('/api/draws/validate-settle', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({
-      drawId: draw.id,
-      drawnNumbers: sanitizeDrawNumbers(draw.drawnNumbers, 20),
-      tickets: ticketInputs,
-    }),
+  const { res, payload } = await fetchValidateSettleWithTimeout(idToken, {
+    drawId: draw.id,
+    drawnNumbers: sanitizeDrawNumbers(draw.drawnNumbers, 20),
+    tickets: ticketInputs,
   });
-  const payload = (await res.json().catch(() => ({}))) as Partial<ServerSettlementResponse> & {
-    error?: string;
-  };
   if (!res.ok || !Array.isArray(payload.evaluatedTickets)) {
     throw new Error(payload.error || `Server validation failed (${res.status}).`);
   }
@@ -1809,55 +1831,85 @@ export async function claimCompletedRoundOwnTickets(
     );
 
     let ownPayoutCards = 0;
-    const pendingTicketWrites: { ref: ReturnType<typeof doc>; patch: Record<string, unknown> }[] = [];
+    const pendingTicketWrites: {
+      ref: ReturnType<typeof doc>;
+      patch: Record<string, unknown>;
+      isWinningTicket: boolean;
+      isRecoveryOnly: boolean;
+    }[] = [];
 
     evalsToApply.forEach((evalTicket, idx) => {
       const tSnap = ticketSnaps[idx];
       if (!tSnap.exists()) return;
       const fresh = tSnap.data() as DigitalTicket;
-      if (fresh.status !== 'active') return;
-      if (!fresh.autoCredited && evalTicket.payoutCards > 0) {
-        ownPayoutCards += evalTicket.payoutCards;
+      const isUncreditedEvaluatedWin =
+        fresh.status === 'evaluated' && (fresh.payoutCards ?? 0) > 0 && !fresh.autoCredited;
+      if (fresh.status !== 'active' && !isUncreditedEvaluatedWin) return;
+      const effectivePayout = isUncreditedEvaluatedWin
+        ? Math.max(0, Math.round(fresh.payoutCards ?? 0))
+        : evalTicket.payoutCards;
+      if (!fresh.autoCredited && effectivePayout > 0) {
+        ownPayoutCards += effectivePayout;
       }
       pendingTicketWrites.push({
         ref: tSnap.ref,
-        patch: {
-          matchedNumbers: evalTicket.matchedNumbers,
-          matchCount: evalTicket.matchCount,
-          outcomeLabel: evalTicket.outcomeLabel,
-          payoutMultiplier: evalTicket.payoutMultiplier,
-          payoutCards: evalTicket.payoutCards,
-          validatedByServer: true,
-          validationHash: settlementHash,
-          autoCredited: fresh.autoCredited || evalTicket.payoutCards > 0,
-          redeemed: fresh.redeemed ?? false,
-          status: 'evaluated',
-          updatedAt: serverTimestamp(),
-        },
+        isWinningTicket: effectivePayout > 0,
+        isRecoveryOnly: isUncreditedEvaluatedWin,
+        patch: isUncreditedEvaluatedWin
+          ? {
+              autoCredited: true,
+              updatedAt: serverTimestamp(),
+            }
+          : {
+              matchedNumbers: evalTicket.matchedNumbers,
+              matchCount: evalTicket.matchCount,
+              outcomeLabel: evalTicket.outcomeLabel,
+              payoutMultiplier: evalTicket.payoutMultiplier,
+              payoutCards: evalTicket.payoutCards,
+              validatedByServer: true,
+              validationHash: settlementHash,
+              autoCredited: Boolean(fresh.autoCredited),
+              redeemed: fresh.redeemed ?? false,
+              status: 'evaluated',
+              updatedAt: serverTimestamp(),
+            },
       });
     });
 
     if (pendingTicketWrites.length === 0) return 0;
 
-    for (const writeOp of pendingTicketWrites) {
-      tx.update(writeOp.ref, writeOp.patch);
-    }
-
     const safeCredit = Math.max(0, Math.min(500_000, Math.round(ownPayoutCards)));
     let actualCredited = 0;
     if (safeCredit > 0 && userSnap.exists()) {
       const uData = userSnap.data() as UserProfile;
-      const rawPrevReward = typeof uData.rewardBalance === 'number' && Number.isFinite(uData.rewardBalance) ? uData.rewardBalance : 0;
-      const rawPrevWinnings = typeof uData.totalWinningsCards === 'number' && Number.isFinite(uData.totalWinningsCards) ? uData.totalWinningsCards : 0;
-      const prevRewardInt = Math.max(0, Math.round(rawPrevReward));
-      const prevWinningsInt = Math.max(0, Math.round(rawPrevWinnings));
-      const maxHeadroom = Math.max(0, 1_000_000_000 - Math.max(prevRewardInt, prevWinningsInt));
+      const rawPrevReward = typeof uData.rewardBalance === 'number' && Number.isFinite(uData.rewardBalance) ? Math.max(0, uData.rewardBalance) : 0;
+      const rawPrevWinnings = typeof uData.totalWinningsCards === 'number' && Number.isFinite(uData.totalWinningsCards) ? Math.max(0, uData.totalWinningsCards) : 0;
+      const maxHeadroom = Math.max(0, 1_000_000_000 - Math.max(Math.ceil(rawPrevReward), Math.ceil(rawPrevWinnings)));
       actualCredited = Math.min(safeCredit, maxHeadroom);
       if (actualCredited > 0) {
+        const isCleanInts =
+          Number.isInteger(rawPrevReward) && Number.isInteger(rawPrevWinnings);
         tx.update(userRef, {
-          rewardBalance: prevRewardInt + actualCredited,
-          totalWinningsCards: prevWinningsInt + actualCredited,
+          rewardBalance: isCleanInts
+            ? rawPrevReward + actualCredited
+            : Math.round((rawPrevReward + actualCredited) * 100) / 100,
+          totalWinningsCards: isCleanInts
+            ? rawPrevWinnings + actualCredited
+            : Math.round((rawPrevWinnings + actualCredited) * 100) / 100,
           lastActiveAt: serverTimestamp(),
+        });
+      }
+    }
+
+    for (const writeOp of pendingTicketWrites) {
+      if (writeOp.isRecoveryOnly) {
+        if (actualCredited > 0) {
+          tx.update(writeOp.ref, writeOp.patch);
+        }
+      } else {
+        tx.update(writeOp.ref, {
+          ...writeOp.patch,
+          ...(writeOp.isWinningTicket && actualCredited > 0 ? { autoCredited: true } : {}),
         });
       }
     }
@@ -1907,7 +1959,10 @@ export async function healCompletedDrawPendingTickets(
 
   ticketsSnap.forEach((tDoc) => {
     const tData = tDoc.data() as DigitalTicket;
-    if (tData.drawId !== draw.id || tData.status !== 'active') return;
+    if (tData.drawId !== draw.id) return;
+    const isUncreditedEvaluatedWin =
+      tData.status === 'evaluated' && (tData.payoutCards ?? 0) > 0 && !tData.autoCredited;
+    if (tData.status !== 'active' && !isUncreditedEvaluatedWin) return;
     ticketDocsById.set(tDoc.id, { ref: tDoc.ref, data: tData });
     ticketInputs.push({
       id: tData.id,
@@ -1923,21 +1978,11 @@ export async function healCompletedDrawPendingTickets(
   if (ticketInputs.length === 0) return 0;
 
   const idToken = await auth.currentUser.getIdToken();
-  const res = await fetch('/api/draws/validate-settle', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({
-      drawId: draw.id,
-      drawnNumbers: sanitizeDrawNumbers(draw.drawnNumbers, 20),
-      tickets: ticketInputs,
-    }),
+  const { res, payload } = await fetchValidateSettleWithTimeout(idToken, {
+    drawId: draw.id,
+    drawnNumbers: sanitizeDrawNumbers(draw.drawnNumbers, 20),
+    tickets: ticketInputs,
   });
-  const payload = (await res.json().catch(() => ({}))) as Partial<ServerSettlementResponse> & {
-    error?: string;
-  };
   if (!res.ok || !Array.isArray(payload.evaluatedTickets)) {
     throw new Error(payload.error || `Server validation failed (${res.status}).`);
   }
@@ -1971,11 +2016,11 @@ export async function healCompletedDrawPendingTickets(
     if (!uSnap?.exists()) return;
     const uRef = uSnap.ref;
     const uData = uSnap.data() as UserProfile;
-    const rawPrevReward = typeof uData.rewardBalance === 'number' && Number.isFinite(uData.rewardBalance) ? uData.rewardBalance : 0;
-    const rawPrevWinnings = typeof uData.totalWinningsCards === 'number' && Number.isFinite(uData.totalWinningsCards) ? uData.totalWinningsCards : 0;
-    const prevRewardInt = Math.max(0, Math.round(rawPrevReward));
-    const prevWinningsInt = Math.max(0, Math.round(rawPrevWinnings));
-    const maxHeadroom = Math.max(0, 1_000_000_000 - Math.max(prevRewardInt, prevWinningsInt));
+    const rawPrevReward = typeof uData.rewardBalance === 'number' && Number.isFinite(uData.rewardBalance) ? Math.max(0, uData.rewardBalance) : 0;
+    const rawPrevWinnings = typeof uData.totalWinningsCards === 'number' && Number.isFinite(uData.totalWinningsCards) ? Math.max(0, uData.totalWinningsCards) : 0;
+    const prevRewardInt = Math.round(rawPrevReward);
+    const prevWinningsInt = Math.round(rawPrevWinnings);
+    const maxHeadroom = Math.max(0, 1_000_000_000 - Math.max(Math.ceil(rawPrevReward), Math.ceil(rawPrevWinnings)));
     const actualAdd = Math.min(roundedAdd, maxHeadroom);
     if (actualAdd > 0) {
       const useAtomicIncrement =
@@ -1986,12 +2031,18 @@ export async function healCompletedDrawPendingTickets(
         uid,
         ref: uRef,
         rewardAdd: actualAdd,
-        nextRewardBalance: prevRewardInt + actualAdd,
-        nextTotalWinnings: prevWinningsInt + actualAdd,
+        nextRewardBalance: useAtomicIncrement
+          ? prevRewardInt + actualAdd
+          : Math.round((rawPrevReward + actualAdd) * 100) / 100,
+        nextTotalWinnings: useAtomicIncrement
+          ? prevWinningsInt + actualAdd
+          : Math.round((rawPrevWinnings + actualAdd) * 100) / 100,
         useAtomicIncrement,
       });
     }
   });
+
+  const healCreditedUids = new Set(userUpdates.map((u) => u.uid));
 
   let currentBatch = writeBatch(db);
   let ops = 0;
@@ -2021,20 +2072,33 @@ export async function healCompletedDrawPendingTickets(
   let healedCount = 0;
   for (const ev of payload.evaluatedTickets) {
     const entry = ticketDocsById.get(ev.id);
-    if (!entry || entry.data.status !== 'active') continue;
-    pushUpdate(entry.ref, {
-      matchedNumbers: ev.matchedNumbers,
-      matchCount: ev.matchCount,
-      outcomeLabel: ev.outcomeLabel,
-      payoutMultiplier: ev.payoutMultiplier,
-      payoutCards: ev.payoutCards,
-      validatedByServer: true,
-      validationHash: settlementHash,
-      autoCredited: entry.data.autoCredited || ev.payoutCards > 0,
-      redeemed: entry.data.redeemed ?? false,
-      status: 'evaluated',
-      updatedAt: serverTimestamp(),
-    });
+    if (!entry) continue;
+    const isUncreditedEvaluatedWin =
+      entry.data.status === 'evaluated' && (entry.data.payoutCards ?? 0) > 0 && !entry.data.autoCredited;
+    if (entry.data.status !== 'active' && !isUncreditedEvaluatedWin) continue;
+    if (isUncreditedEvaluatedWin) {
+      if (!healCreditedUids.has(ev.userId)) continue;
+      pushUpdate(entry.ref, {
+        autoCredited: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      pushUpdate(entry.ref, {
+        matchedNumbers: ev.matchedNumbers,
+        matchCount: ev.matchCount,
+        outcomeLabel: ev.outcomeLabel,
+        payoutMultiplier: ev.payoutMultiplier,
+        payoutCards: ev.payoutCards,
+        validatedByServer: true,
+        validationHash: settlementHash,
+        autoCredited:
+          Boolean(entry.data.autoCredited) ||
+          (ev.payoutCards > 0 && healCreditedUids.has(ev.userId)),
+        redeemed: entry.data.redeemed ?? false,
+        status: 'evaluated',
+        updatedAt: serverTimestamp(),
+      });
+    }
     healedCount += 1;
   }
 

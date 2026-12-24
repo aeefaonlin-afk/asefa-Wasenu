@@ -2248,7 +2248,11 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
     const pendingOwnDrawIds = new Set<string>();
     const pendingAllDrawIds = new Set<string>();
     for (const t of tickets) {
-      if (t.status === 'active' && completedByDrawId.has(t.drawId)) {
+      if (!completedByDrawId.has(t.drawId)) continue;
+      const needsSettleOrCredit =
+        t.status === 'active' ||
+        (t.status === 'evaluated' && (t.payoutCards ?? 0) > 0 && !t.autoCredited);
+      if (needsSettleOrCredit) {
         pendingAllDrawIds.add(t.drawId);
         if (t.userId === profile.uid) {
           pendingOwnDrawIds.add(t.drawId);

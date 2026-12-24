@@ -71,6 +71,20 @@ service cloud.firestore {
         );
     }
 
+    function isValidSelfWinCredit(prev, next) {
+      let prevReward = ('rewardBalance' in prev && prev.rewardBalance is number) ? prev.rewardBalance : 0;
+      let prevWinnings = ('totalWinningsCards' in prev && prev.totalWinningsCards is number) ? prev.totalWinningsCards : 0;
+      let rewardDelta = next.rewardBalance - prevReward;
+      let winningsDelta = next.totalWinningsCards - prevWinnings;
+      return next.diff(prev).affectedKeys().hasOnly(['rewardBalance', 'totalWinningsCards', 'lastActiveAt'])
+        && next.rewardBalance is number
+        && next.totalWinningsCards is number
+        && rewardDelta > 0
+        && winningsDelta > 0
+        && rewardDelta <= 500000
+        && math.abs(rewardDelta - winningsDelta) < 0.01;
+    }
+
     // --- Entity Validation Blueprints ---
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'userCode', 'username', 'displayName', 'role', 'status', 'clientId', 'registeredAt', 'lastActiveAt'])
@@ -413,28 +427,7 @@ service cloud.firestore {
                 && (!('totalWinningsCards' in incoming()) || (!('totalWinningsCards' in existing()) && incoming().totalWinningsCards == 0) || ('totalWinningsCards' in existing() && incoming().totalWinningsCards <= existing().totalWinningsCards))
                 && (!('ticketsCount' in incoming()) || !('ticketsCount' in existing()) || incoming().ticketsCount >= existing().ticketsCount)
               )
-              || (
-                incoming().diff(existing()).affectedKeys().hasOnly(['rewardBalance', 'totalWinningsCards', 'lastActiveAt'])
-                && incoming().rewardBalance is int
-                && incoming().totalWinningsCards is int
-                && (
-                  (
-                    existing().rewardBalance is int
-                    && existing().totalWinningsCards is int
-                    && incoming().rewardBalance > existing().rewardBalance
-                    && incoming().totalWinningsCards > existing().totalWinningsCards
-                    && (incoming().rewardBalance - existing().rewardBalance) == (incoming().totalWinningsCards - existing().totalWinningsCards)
-                    && (incoming().rewardBalance - existing().rewardBalance) <= 500000
-                  )
-                  || (
-                    (!('totalWinningsCards' in existing()) || !(existing().totalWinningsCards is int))
-                    && existing().rewardBalance is int
-                    && incoming().rewardBalance > existing().rewardBalance
-                    && incoming().totalWinningsCards == (incoming().rewardBalance - existing().rewardBalance)
-                    && incoming().totalWinningsCards <= 500000
-                  )
-                )
-              )
+              || isValidSelfWinCredit(existing(), incoming())
             )
           )
         );
@@ -824,6 +817,16 @@ service cloud.firestore {
             && incoming().stakeCards == existing().stakeCards
             && (get(/databases/$(database)/documents/draws/$(existing().drawId)).data.status == 'completed' || getAfter(/databases/$(database)/documents/draws/$(existing().drawId)).data.status == 'completed')
             && incoming().diff(existing()).affectedKeys().hasOnly(['matchedNumbers', 'matchCount', 'outcomeLabel', 'payoutMultiplier', 'payoutCards', 'validatedByServer', 'validationHash', 'autoCredited', 'redeemed', 'status', 'updatedAt'])
+          )
+          || (
+            existing().userId == request.auth.uid
+            && existing().status == 'evaluated'
+            && (!('autoCredited' in existing()) || existing().autoCredited == false)
+            && ('payoutCards' in existing()) && existing().payoutCards is int && existing().payoutCards > 0
+            && incoming().autoCredited == true
+            && exists(/databases/$(database)/documents/draws/$(existing().drawId))
+            && get(/databases/$(database)/documents/draws/$(existing().drawId)).data.status == 'completed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['autoCredited', 'updatedAt'])
           )
         );
       allow delete: if isValidId(ticketId) && isSystemOwner();

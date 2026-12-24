@@ -1108,6 +1108,7 @@ export function PlayerBetView() {
       winningCount: 0,
       totalWonCards: 0,
       totalWonEtb: 0,
+      totalStakeEtb: 0,
       bestHits: 0,
       bestSpots: 0,
       topTicket: null as DigitalTicket | null,
@@ -1124,12 +1125,14 @@ export function PlayerBetView() {
     let winningCount = 0;
     let settledWinningCount = 0;
     let totalWonCards = 0;
+    let totalStakeCards = 0;
     let bestHits = 0;
     let bestSpots = 0;
     let topTicket: DigitalTicket | null = null;
     let topTicketPayout = 0;
 
     for (const t of roundTickets) {
+      totalStakeCards += t.stakeCards ?? 2;
       const matchedCount =
         t.matchedNumbers.length > 0
           ? t.matchedNumbers.length
@@ -1142,7 +1145,7 @@ export function PlayerBetView() {
       const payout = (t.payoutCards ?? 0) > 0 ? (t.payoutCards ?? 0) : calc.payoutCards;
       if (payout > 0) {
         winningCount += 1;
-        if (t.status === 'evaluated' || t.autoCredited) {
+        if (t.autoCredited) {
           settledWinningCount += 1;
         }
         totalWonCards += payout;
@@ -1159,6 +1162,7 @@ export function PlayerBetView() {
       winningCount,
       totalWonCards,
       totalWonEtb: ratePerEtb > 0 ? totalWonCards / ratePerEtb : totalWonCards,
+      totalStakeEtb: ratePerEtb > 0 ? totalStakeCards / ratePerEtb : totalStakeCards,
       bestHits,
       bestSpots,
       topTicket,
@@ -2761,6 +2765,11 @@ export function PlayerBetView() {
                           No Match: {roundOutcomeSummary.nonWinnersCount}
                         </span>
                       </div>
+                      {myRoundWinSummary.totalStakeEtb > 0 && (
+                        <span className="text-[11px] font-mono font-bold text-rose-300 tabular-nums">
+                          Stake -{formatEtbDisplay(myRoundWinSummary.totalStakeEtb)} ETB Deducted
+                        </span>
+                      )}
                       {roundOutcomeSummary.topWinEtb > 0 && (
                         <span className="text-[11px] font-mono font-bold text-[#FDE68A] tabular-nums">
                           Top Win: +{formatEtbDisplay(roundOutcomeSummary.topWinEtb)} ETB
@@ -3332,14 +3341,14 @@ export function PlayerBetView() {
                         <span className="text-slate-100 font-semibold">
                           Bet {formatEtbDisplay(stakeEtbVal)} ETB
                         </span>
-                        <span className={`font-bold ${t.status === 'voided' ? 'text-red-400' : isWin ? 'text-[#00A859]' : isRoundDone ? 'text-slate-400' : 'text-amber-400'}`}>
+                        <span className={`font-bold ${t.status === 'voided' ? 'text-red-400' : isWin ? 'text-[#00A859]' : isRoundDone ? 'text-rose-400' : 'text-amber-400'}`}>
                           {t.status === 'voided'
                             ? 'Voided'
                             : isWin
-                              ? `+${formatEtbDisplay(payoutEtb)} ETB`
+                              ? `+${formatEtbDisplay(payoutEtb)} ETB${t.autoCredited ? ' Added' : ' Crediting...'}`
                               : !isRoundDone
                                 ? 'Waiting'
-                                : '0 ETB'}
+                                : `-${formatEtbDisplay(stakeEtbVal)} ETB`}
                         </span>
                       </div>
                     </button>
@@ -3794,16 +3803,16 @@ export function PlayerBetView() {
                                   ? 'text-[#00A859]'
                                   : !isRoundDone
                                     ? 'text-amber-400'
-                                    : 'text-slate-400'
+                                    : 'text-rose-400'
                             }`}
                           >
                             {t.status === 'voided'
                               ? 'Voided'
                               : isTicketWinner
-                                ? `+${formatEtbDisplay(payoutEtbVal)} ETB`
+                                ? `+${formatEtbDisplay(payoutEtbVal)} ETB${t.autoCredited ? ' Added' : ' Crediting...'}`
                                 : !isRoundDone
                                   ? 'Waiting'
-                                  : '0 ETB'}
+                                  : `-${formatEtbDisplay(stakeEtbVal)} ETB`}
                           </span>
                         </div>
                       </button>
