@@ -1220,11 +1220,11 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
     );
 
     if (isOperatorScope && !isMinimalWallView) {
-      const usersLimit = isFullConsoleScope ? (role === 'owner' ? 50 : 35) : 15;
+      const usersLimit = isFullConsoleScope ? (role === 'owner' ? 300 : 150) : 50;
       unsubs.push(
         subscribeQueryWithFallback<UserProfile>({
           primaryQuery: query(collection(db, 'users'), orderBy('registeredAt', 'desc'), limit(usersLimit)),
-          fallbackQuery: null,
+          fallbackQuery: query(collection(db, 'users'), limit(usersLimit)),
           sortField: 'registeredAt',
           sortDirection: 'desc',
           maxItems: usersLimit,

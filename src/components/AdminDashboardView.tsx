@@ -255,21 +255,47 @@ export function AdminDashboardView() {
     prevOpenPaymentsRef.current = openApprovalRequests.length;
   }, [openApprovalRequests, settings.soundEnabled]);
 
+  const adminRatePerEtb =
+    activeClient?.cardRatePerEtb && activeClient.cardRatePerEtb > 0
+      ? activeClient.cardRatePerEtb
+      : 10;
+
+  const accountBalanceSummary = useMemo(() => {
+    let totalCards = 0;
+    let totalWinningsCards = 0;
+    let fundedCount = 0;
+    for (const u of scopedUsers) {
+      const bal = typeof u.rewardBalance === 'number' && Number.isFinite(u.rewardBalance) ? u.rewardBalance : 0;
+      const won = typeof u.totalWinningsCards === 'number' && Number.isFinite(u.totalWinningsCards) ? u.totalWinningsCards : 0;
+      totalCards += bal;
+      totalWinningsCards += won;
+      if (bal > 0) fundedCount += 1;
+    }
+    return {
+      totalAccounts: scopedUsers.length,
+      fundedCount,
+      totalCards,
+      totalEtb: totalCards / adminRatePerEtb,
+      totalWinningsCards,
+      totalWinningsEtb: totalWinningsCards / adminRatePerEtb,
+    };
+  }, [scopedUsers, adminRatePerEtb]);
+
   const filteredManagedAccounts = useMemo(() => {
     const q = approvalSearch.trim().toLowerCase();
     const sorted = [...scopedUsers].sort((a, b) => {
       const rank = (s: string) => (s === 'pending' ? 0 : s === 'suspended' ? 1 : 2);
-      return rank(a.status) - rank(b.status);
+      const statusDiff = rank(a.status) - rank(b.status);
+      if (statusDiff !== 0) return statusDiff;
+      return (b.rewardBalance ?? 0) - (a.rewardBalance ?? 0);
     });
-    if (!q) return sorted.slice(0, 40);
-    return sorted
-      .filter(
-        (u) =>
-          u.displayName.toLowerCase().includes(q) ||
-          u.username.toLowerCase().includes(q) ||
-          u.userCode.toLowerCase().includes(q)
-      )
-      .slice(0, 40);
+    if (!q) return sorted;
+    return sorted.filter(
+      (u) =>
+        u.displayName.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        u.userCode.toLowerCase().includes(q)
+    );
   }, [scopedUsers, approvalSearch]);
 
   if (role !== 'admin' && role !== 'owner') {
@@ -1062,23 +1088,56 @@ export function AdminDashboardView() {
               />
             </div>
 
+            {/* Instant All-Accounts Balance Summary */}
+            <div className="px-5 py-3 border-b border-white/10 bg-[#08100E] grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+              <div className="rounded-lg border border-white/10 bg-[#0D1512] px-3 py-2">
+                <p className="text-[10px] font-sans uppercase tracking-wider text-slate-400">Total Accounts</p>
+                <p className="text-sm font-bold text-white mt-0.5">{accountBalanceSummary.totalAccounts.toLocaleString()}</p>
+              </div>
+              <div className="rounded-lg border border-emerald-500/25 bg-[#0D1A15] px-3 py-2">
+                <p className="text-[10px] font-sans uppercase tracking-wider text-emerald-300">Funded Accounts</p>
+                <p className="text-sm font-bold text-emerald-300 mt-0.5">{accountBalanceSummary.fundedCount.toLocaleString()}</p>
+              </div>
+              <div className="rounded-lg border border-[#D4AF37]/30 bg-[#181509] px-3 py-2">
+                <p className="text-[10px] font-sans uppercase tracking-wider text-[#FDE68A]">Total Balance</p>
+                <p className="text-sm font-bold text-[#FDE68A] mt-0.5">
+                  {accountBalanceSummary.totalEtb.toLocaleString(undefined, { maximumFractionDigits: 2 })} ETB
+                </p>
+                <p className="text-[10px] text-slate-400">{accountBalanceSummary.totalCards.toLocaleString()} Cards</p>
+              </div>
+              <div className="rounded-lg border border-cyan-500/25 bg-[#0A161A] px-3 py-2">
+                <p className="text-[10px] font-sans uppercase tracking-wider text-cyan-300">Total Won</p>
+                <p className="text-sm font-bold text-cyan-200 mt-0.5">
+                  {accountBalanceSummary.totalWinningsEtb.toLocaleString(undefined, { maximumFractionDigits: 2 })} ETB
+                </p>
+                <p className="text-[10px] text-slate-400">{accountBalanceSummary.totalWinningsCards.toLocaleString()} Cards</p>
+              </div>
+            </div>
+
             {filteredManagedAccounts.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-400">No matching accounts.</div>
             ) : (
-              <div className="overflow-x-auto max-h-[340px] overflow-y-auto">
+              <div className="overflow-x-auto max-h-[600px] overflow-y-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-white/10 text-slate-400">
+                  <thead className="border-b border-white/10 text-slate-400 sticky top-0 bg-[#0D1512] z-10">
                     <tr>
                       <th className="py-3 px-4 font-medium">User</th>
                       <th className="py-3 px-4 font-medium">ID</th>
                       <th className="py-3 px-4 font-medium">Role</th>
                       <th className="py-3 px-4 font-medium">Status</th>
-                      <th className="py-3 px-4 font-medium text-right">Cards</th>
+                      <th className="py-3 px-4 font-medium text-right">Balance (ETB / Cards)</th>
+                      <th className="py-3 px-4 font-medium text-right">Total Won</th>
                       <th className="py-3 px-4 font-medium text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/5">
-                    {filteredManagedAccounts.map((u) => (
+                    {filteredManagedAccounts.map((u) => {
+                      const uRate = clients.find((c) => c.id === u.clientId)?.cardRatePerEtb || adminRatePerEtb;
+                      const uCards = u.rewardBalance ?? 0;
+                      const uEtb = uRate > 0 ? uCards / uRate : uCards;
+                      const uWonCards = u.totalWinningsCards ?? 0;
+                      const uWonEtb = uRate > 0 ? uWonCards / uRate : uWonCards;
+                      return (
                       <tr key={u.uid} className="hover:bg-white/[0.02]">
                         <td className="py-2.5 px-4 text-white font-medium">
                           {u.displayName}{' '}
@@ -1099,8 +1158,21 @@ export function AdminDashboardView() {
                             {u.status}
                           </span>
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono text-[#D4AF37] tabular-nums">
-                          {(u.rewardBalance ?? 0).toLocaleString()}
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                          <div className="font-bold text-[#FDE68A]">
+                            {uEtb.toLocaleString(undefined, { maximumFractionDigits: 2 })} ETB
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {uCards.toLocaleString()} Cards
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                          <div className="font-semibold text-emerald-300">
+                            {uWonEtb.toLocaleString(undefined, { maximumFractionDigits: 2 })} ETB
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {uWonCards.toLocaleString()} Cards
+                          </div>
                         </td>
                         <td className="py-2.5 px-4 text-right whitespace-nowrap">
                           {profile && u.uid !== profile.uid && (
@@ -1202,7 +1274,8 @@ export function AdminDashboardView() {
                           )}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
