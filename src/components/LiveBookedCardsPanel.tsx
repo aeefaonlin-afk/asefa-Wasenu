@@ -83,32 +83,30 @@ function buildBookedCardsForDraw(
     });
   });
 
-  if (isOperatorSession) {
-    drawFeed.forEach((f) => {
-      if (!Array.isArray(f.selectedNumbers) || f.selectedNumbers.length === 0) return;
-      const sig = `${f.selectedNumbers.join('-')}_${f.stakeCards}`;
-      const existing = seenCounts.get(sig) ?? 0;
-      if (existing > 0) {
-        seenCounts.set(sig, existing - 1);
-        return;
-      }
-      const matched = f.selectedNumbers.filter((n) => drawnSet.has(n));
-      const calc = calculateKenoPayout(f.selectedNumbers.length, matched.length, f.stakeCards);
-      items.push({
-        id: `fed-${f.id}`,
-        label: f.maskedPlayer,
-        subLabel: `${f.selectedNumbers.length} nums`,
-        drawCode: targetDraw.drawCode,
-        selectedNumbers: f.selectedNumbers,
-        matchedNumbers: matched,
-        matchCount: matched.length,
-        stakeCards: f.stakeCards,
-        multiplier: calc.multiplier,
-        payoutCards: calc.payoutCards,
-        isOwn: false,
-      });
+  drawFeed.forEach((f) => {
+    if (!Array.isArray(f.selectedNumbers) || f.selectedNumbers.length === 0) return;
+    const sig = `${f.selectedNumbers.join('-')}_${f.stakeCards}`;
+    const existing = seenCounts.get(sig) ?? 0;
+    if (existing > 0) {
+      seenCounts.set(sig, existing - 1);
+      return;
+    }
+    const matched = f.selectedNumbers.filter((n) => drawnSet.has(n));
+    const calc = calculateKenoPayout(f.selectedNumbers.length, matched.length, f.stakeCards);
+    items.push({
+      id: `fed-${f.id}`,
+      label: f.maskedPlayer,
+      subLabel: `${f.selectedNumbers.length} nums`,
+      drawCode: targetDraw.drawCode,
+      selectedNumbers: f.selectedNumbers,
+      matchedNumbers: matched,
+      matchCount: matched.length,
+      stakeCards: f.stakeCards,
+      multiplier: calc.multiplier,
+      payoutCards: calc.payoutCards,
+      isOwn: false,
     });
-  }
+  });
 
   return items.sort(
     (a, b) =>

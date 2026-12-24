@@ -97,7 +97,7 @@
     },
     "PublicBetFeedItem": {
       "title": "PublicBetFeedItem",
-      "description": "Non-PII live ticket activity item displayed in the All feed on the 1-80 player board.",
+      "description": "Non-PII live ticket activity item with masked player handle and picked numbers (1-10) displayed in the All feed on the 1-80 player board.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },

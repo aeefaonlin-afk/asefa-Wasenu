@@ -2488,8 +2488,8 @@ export async function issueDigitalTicket(
         drawCode: draw.drawCode,
         clientId: draw.clientId,
         maskedPlayer: maskPlayerHandle(maskSource, holderUid),
-        // Never expose picked numbers over the wire to other players (operators read private tickets collection)
-        selectedNumbers: [],
+        // Share picked numbers publicly on the live board while keeping player identity masked (zero PII)
+        selectedNumbers: cleanNumbers,
         stakeCards: cleanStake,
         status: 'Waiting',
         visibility: 'public',
