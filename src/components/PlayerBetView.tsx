@@ -402,21 +402,52 @@ export function PlayerBetView() {
       (f) => (f.drawId === d.id || f.drawCode === d.drawCode) && f.status !== 'Voided'
     );
 
+  const hasUserTicketInDraw = (d: DrawRecord | null | undefined): boolean => {
+    if (!d) return false;
+    const recentIds = new Set(recentSubmittedTickets.map((rt) => rt.id));
+    return mergedTickets.some(
+      (t) =>
+        t.status !== 'voided' &&
+        (!profile?.uid || t.userId === profile.uid || recentIds.has(t.id)) &&
+        (t.drawId === d.id || t.drawCode === d.drawCode)
+    );
+  };
+
+  const isDrawPastCountdown = (d: DrawRecord): boolean => {
+    if (d.status === 'completed' || d.status === 'cancelled') return true;
+    if (d.drawnNumbers.length > 0) return true;
+    if ((d.totalTickets ?? 0) <= 0) return false;
+    const optimisticMs = optimisticTargetsByDrawId[d.id] ?? null;
+    if (optimisticMs && getSyncedNowMs() < optimisticMs) return false;
+    const targetMs = d.scheduledAt ? getRoundTargetMs(d, true) : null;
+    if (targetMs && getSyncedNowMs() >= targetMs) return true;
+    return false;
+  };
+
   const openDraws = useMemo(() => {
     const eligible = scopedBranchDraws.filter(
       (d) => (d.status === 'live' || d.status === 'scheduled') && d.drawnNumbers.length < 20
     );
     return [...eligible].sort((a, b) => {
-      const aMid = a.drawnNumbers.length > 0 ? 1 : 0;
-      const bMid = b.drawnNumbers.length > 0 ? 1 : 0;
-      if (aMid !== bMid) return bMid - aMid;
+      // 1. Always keep a round where THIS player already placed a bet locked first
+      const aMine = hasUserTicketInDraw(a) ? 1 : 0;
+      const bMine = hasUserTicketInDraw(b) ? 1 : 0;
+      if (aMine !== bMine) return bMine - aMine;
+      // 2. Otherwise always prefer a fresh, pickable 1–80 round over any mid-draw or expired round
+      const aPickable = a.drawnNumbers.length === 0 && !isDrawPastCountdown(a) ? 1 : 0;
+      const bPickable = b.drawnNumbers.length === 0 && !isDrawPastCountdown(b) ? 1 : 0;
+      if (aPickable !== bPickable) return bPickable - aPickable;
+      // 3. Among pickable rounds, prefer one with active bets (shared countdown) then live status
       const aBets = drawHasActiveBets(a) ? 1 : 0;
       const bBets = drawHasActiveBets(b) ? 1 : 0;
       if (aBets !== bBets) return bBets - aBets;
+      const aMid = a.drawnNumbers.length > 0 ? 1 : 0;
+      const bMid = b.drawnNumbers.length > 0 ? 1 : 0;
+      if (aMid !== bMid) return bMid - aMid;
       if (a.status !== b.status) return a.status === 'live' ? -1 : 1;
       return 0;
     });
-  }, [scopedBranchDraws, mergedTickets, publicBetFeed]);
+  }, [scopedBranchDraws, mergedTickets, recentSubmittedTickets, profile?.uid, publicBetFeed, optimisticTargetsByDrawId]);
 
   const targetDraw = useMemo(() => {
     if (selectedPlayDrawId) {
@@ -425,6 +456,13 @@ export function PlayerBetView() {
     }
     return openDraws[0] || null;
   }, [openDraws, selectedPlayDrawId]);
+
+  const pickableTargetDraw = useMemo(() => {
+    if (targetDraw && targetDraw.drawnNumbers.length === 0 && !isDrawPastCountdown(targetDraw)) {
+      return targetDraw;
+    }
+    return openDraws.find((d) => d.drawnNumbers.length === 0 && !isDrawPastCountdown(d)) || null;
+  }, [targetDraw, openDraws, optimisticTargetsByDrawId]);
 
   // Track open draws observed in this session so we ONLY hold freshly-finished 20/20 rounds (never stale old draws)
   const latestBranchCompleted = useMemo(
@@ -478,7 +516,10 @@ export function PlayerBetView() {
     if (dismissedCompletedIdsRef.current.has(completedId)) return;
 
     const wasObservedLive = observedOpenDrawIdsRef.current.has(completedId);
-    if (!wasObservedLive) {
+    const shouldHoldResults =
+      wasObservedLive &&
+      (hasUserTicketInDraw(latestBranchCompleted) || (isOperatorSession && !playerPreviewMode));
+    if (!shouldHoldResults) {
       dismissedCompletedIdsRef.current.add(completedId);
       setHeldCompletedDrawId((prev) => (prev === completedId ? null : prev));
       return;
@@ -490,7 +531,7 @@ export function PlayerBetView() {
       dismissCompletedRound(completedId);
     }, 14_000);
     return () => window.clearTimeout(safetyTimer);
-  }, [latestBranchCompleted?.id]);
+  }, [latestBranchCompleted?.id, isOperatorSession, playerPreviewMode]);
 
   // Clear local optimistic draw once superseded or marked completed in Firestore
   useEffect(() => {
@@ -997,8 +1038,9 @@ export function PlayerBetView() {
     clockSyncRev,
   ]);
 
-  // Strict lock: NEVER show the 1–20 draw screen while picking or betting before the full 60s countdown ends (or balls are already drawn)
-  const isDrawStage = Boolean(
+  const displayDrawHasMyTicket = displayDraw ? hasUserTicketInDraw(displayDraw) : false;
+  const isOperatorLiveTheater = isOperatorSession && !playerPreviewMode;
+  const rawDrawInProgress = Boolean(
     displayDraw &&
       (displayDraw.status === 'completed' ||
         liveDrawnNumbers.length > 0 ||
@@ -1006,6 +1048,17 @@ export function PlayerBetView() {
           countdownZeroReached &&
           activeDisplayTargetMs !== null &&
           getSyncedNowMs() >= activeDisplayTargetMs))
+  );
+
+  // Strict lock: players ALWAYS see the 1–80 picking grid (including right after depositing money)
+  // until they pick numbers, place their bet, AND the full 60s countdown finishes.
+  // Only then does the screen transition to the 1–20 draw screen.
+  // Operators on the counter console still see actively drawing/completed rounds live.
+  const isDrawStage = Boolean(
+    rawDrawInProgress &&
+      (displayDrawHasMyTicket ||
+        (isOperatorLiveTheater &&
+          (displayDraw?.status === 'completed' || liveDrawnNumbers.length > 0)))
   );
 
   const prevDrawStageRef = useRef<boolean>(false);
@@ -1492,6 +1545,7 @@ export function PlayerBetView() {
 
     setErrorMsg(null);
     setSubPage('game');
+    setSelectedPlayDrawId(drawForBet.id);
     const isFirstBetOnRound = (drawForBet.totalTickets ?? 0) === 0;
     const freshCycle = isFirstBetOnRound ? getAlignedCycleTargetMs(getSyncedNowMs(), 60, 60) : null;
     if (freshCycle) {
@@ -1608,33 +1662,37 @@ export function PlayerBetView() {
     if (targetDraw) {
       const targetHasServerBets = (targetDraw.totalTickets ?? 0) > 0;
       const targetDrawTargetMs = getEffectiveRoundTargetMs(targetDraw, targetHasServerBets);
-      if (
+      const targetIsClosed =
         targetDraw.status === 'completed' ||
         targetDraw.status === 'cancelled' ||
         targetDraw.drawnNumbers.length > 0 ||
         autoPlayDrawId === targetDraw.id ||
         (targetHasServerBets &&
           ((displayDraw?.id === targetDraw.id && countdownZeroReached) ||
-            (targetDrawTargetMs !== null && getSyncedNowMs() >= targetDrawTargetMs)))
-      ) {
-        setErrorMsg('Round closed — wait for the next 60s round');
+            (targetDrawTargetMs !== null && getSyncedNowMs() >= targetDrawTargetMs)));
+      if (targetIsClosed) {
+        if (hasUserTicketInDraw(targetDraw)) {
+          setErrorMsg('Round closed — wait for the next 60s round');
+          return;
+        }
+        // Player has NO ticket in this expired/mid-draw round — fall through to open a fresh 60s 1–80 round
+      } else {
+        const tapSig = `${targetDraw.id}|${pickedNumbers.join(',')}|${cardsToCharge}|${
+          effectiveWalletMode ? 'user' : holderMode
+        }`;
+        const nowMs = Date.now();
+        if (
+          lastQuickTapRef.current &&
+          lastQuickTapRef.current.sig === tapSig &&
+          nowMs - lastQuickTapRef.current.at < 2000
+        ) {
+          setErrorMsg('Already submitted — please wait a moment');
+          return;
+        }
+        lastQuickTapRef.current = { sig: tapSig, at: nowMs };
+        dispatchOptimisticBet(targetDraw, pickedNumbers, cardsToCharge);
         return;
       }
-      const tapSig = `${targetDraw.id}|${pickedNumbers.join(',')}|${cardsToCharge}|${
-        effectiveWalletMode ? 'user' : holderMode
-      }`;
-      const nowMs = Date.now();
-      if (
-        lastQuickTapRef.current &&
-        lastQuickTapRef.current.sig === tapSig &&
-        nowMs - lastQuickTapRef.current.at < 2000
-      ) {
-        setErrorMsg('Already submitted — please wait a moment');
-        return;
-      }
-      lastQuickTapRef.current = { sig: tapSig, at: nowMs };
-      dispatchOptimisticBet(targetDraw, pickedNumbers, cardsToCharge);
-      return;
     }
 
     setSubmitting(true);
@@ -2160,6 +2218,17 @@ export function PlayerBetView() {
           {/* Top Theater: Choose 10 numbers + 60s Countdown OR Live 20-Ball Theater */}
           {!isDrawStage ? (
             <section className="space-y-2">
+              {rawDrawInProgress && liveDrawnNumbers.length > 0 && liveDrawnNumbers.length < 20 && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-mono text-emerald-200">
+                  <span className="inline-flex items-center gap-1.5 truncate">
+                    <span className="w-2 h-2 rounded-full bg-[#00E676] animate-pulse shrink-0" />
+                    <span className="truncate">Live draw: {liveDrawnNumbers.length}/20 balls</span>
+                  </span>
+                  <span className="text-amber-200 font-semibold whitespace-nowrap shrink-0">
+                    Pick 1–80 below
+                  </span>
+                </div>
+              )}
               {selectedNumbers.length === 0 ? (
                 <div className="flex items-center justify-between gap-2.5 px-0.5 py-0.5">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -2187,18 +2256,24 @@ export function PlayerBetView() {
                   <div className="flex items-center gap-2 shrink-0">
                     <LivePlayCountdown
                       align="end"
-                      targetDraw={targetDraw}
+                      targetDraw={pickableTargetDraw}
                       overrideTargetMs={
-                        targetDraw ? getEffectiveRoundTargetMs(targetDraw, (targetDraw.totalTickets ?? 0) > 0) : null
+                        pickableTargetDraw
+                          ? getEffectiveRoundTargetMs(
+                              pickableTargetDraw,
+                              (pickableTargetDraw.totalTickets ?? 0) > 0
+                            )
+                          : null
                       }
                       hasBets={Boolean(
-                        targetDraw &&
-                          ((targetDraw.totalTickets ?? 0) > 0 ||
-                            myCurrentRoundTickets.length > 0 ||
-                            Boolean(optimisticTargetsByDrawId[targetDraw.id]) ||
+                        pickableTargetDraw &&
+                          ((pickableTargetDraw.totalTickets ?? 0) > 0 ||
+                            hasUserTicketInDraw(pickableTargetDraw) ||
+                            Boolean(optimisticTargetsByDrawId[pickableTargetDraw.id]) ||
                             publicBetFeed.some(
                               (f) =>
-                                (f.drawId === targetDraw.id || f.drawCode === targetDraw.drawCode) &&
+                                (f.drawId === pickableTargetDraw.id ||
+                                  f.drawCode === pickableTargetDraw.drawCode) &&
                                 f.status !== 'Voided'
                             ))
                       )}
@@ -2227,18 +2302,24 @@ export function PlayerBetView() {
                     </span>
                     <LivePlayCountdown
                       align="end"
-                      targetDraw={targetDraw}
+                      targetDraw={pickableTargetDraw}
                       overrideTargetMs={
-                        targetDraw ? getEffectiveRoundTargetMs(targetDraw, (targetDraw.totalTickets ?? 0) > 0) : null
+                        pickableTargetDraw
+                          ? getEffectiveRoundTargetMs(
+                              pickableTargetDraw,
+                              (pickableTargetDraw.totalTickets ?? 0) > 0
+                            )
+                          : null
                       }
                       hasBets={Boolean(
-                        targetDraw &&
-                          ((targetDraw.totalTickets ?? 0) > 0 ||
-                            myCurrentRoundTickets.length > 0 ||
-                            Boolean(optimisticTargetsByDrawId[targetDraw.id]) ||
+                        pickableTargetDraw &&
+                          ((pickableTargetDraw.totalTickets ?? 0) > 0 ||
+                            hasUserTicketInDraw(pickableTargetDraw) ||
+                            Boolean(optimisticTargetsByDrawId[pickableTargetDraw.id]) ||
                             publicBetFeed.some(
                               (f) =>
-                                (f.drawId === targetDraw.id || f.drawCode === targetDraw.drawCode) &&
+                                (f.drawId === pickableTargetDraw.id ||
+                                  f.drawCode === pickableTargetDraw.drawCode) &&
                                 f.status !== 'Voided'
                             ))
                       )}
@@ -3049,6 +3130,7 @@ export function PlayerBetView() {
                 {(() => {
                   const isBetClosed = Boolean(
                     targetDraw &&
+                      hasUserTicketInDraw(targetDraw) &&
                       (targetDraw.status === 'completed' ||
                         targetDraw.status === 'cancelled' ||
                         targetDraw.drawnNumbers.length > 0 ||
