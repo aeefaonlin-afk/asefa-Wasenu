@@ -45,6 +45,7 @@ import { DigitalTicket, DrawRecord, UserProfile } from '../types/nexaplay';
 import { OwnerLiveControlHub } from './OwnerLiveControlHub';
 import { PaymentApprovalCard } from './PaymentApprovalCard';
 import { SubTenantCommissionDashboard } from './SubTenantCommissionDashboard';
+import { PcHallCashierDesk } from './PcHallCashierDesk';
 
 interface RecentGameRow {
   draw: DrawRecord;
@@ -476,6 +477,15 @@ export function StoreView() {
           </div>
         </div>
       </section>
+
+      {/* PC Hall Cashier Desk: Paper 1–80 Cash Booking + Instant Winner Check & Cash Payout */}
+      <PcHallCashierDesk
+        storeTickets={storeTickets}
+        branchDraws={branchDraws}
+        ratePerEtb={ratePerEtb}
+        cardBalance={cardBalance}
+        targetBranchId={targetBranchId}
+      />
 
       {/* Store Live Game & Number Caller (Start Game + Draw +1 / +5 / Auto / Complete & Verify 20/20) */}
       <OwnerLiveControlHub />
