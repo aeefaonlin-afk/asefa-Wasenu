@@ -66,6 +66,7 @@ import { DigitalTicket, DrawRecord, PublicBetFeedItem } from '../types/nexaplay'
 import { CompactPassCard } from './PrintableTicket';
 import { TicketHoloSealSvg, TicketSecurityBannerSvg, TicketWatermarkPatternSvg } from './TicketArtwork';
 import { NexaPlayLogo } from './NexaPlayLogo';
+import { CardPayoutTable, SpotPayoutQuickGuide } from './CardPayoutTable';
 
 function toMillis(ts: unknown): number | null {
   if (!ts) return null;
@@ -2416,36 +2417,15 @@ export function PlayerBetView() {
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                    {selectedSpotTiers.length > 0 && (() => {
-                      const maxTier = selectedSpotTiers[selectedSpotTiers.length - 1];
-                      const maxWinEtb = ratePerEtb > 0 ? maxTier.payoutCards / ratePerEtb : maxTier.payoutCards;
-                      return (
-                        <div className="space-y-1.5 pt-1 border-t border-white/10">
-                          <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
-                            <span className="text-slate-300">
-                              Bet <strong className="text-white">{formatEtbDisplay(stakeEtb)} ETB</strong> · Win Payouts
-                            </span>
-                            <span className="font-extrabold text-[#FDE68A]">
-                              Max: {formatEtbDisplay(maxWinEtb)} ETB
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono tabular-nums">
-                            {selectedSpotTiers.map((tier) => {
-                              const winEtb = ratePerEtb > 0 ? tier.payoutCards / ratePerEtb : tier.payoutCards;
-                              return (
-                                <span
-                                  key={tier.hits}
-                                  className="px-1.5 py-0.5 rounded bg-[#0E241A] border border-emerald-500/30 text-slate-200 whitespace-nowrap"
-                                >
-                                  {tier.hits}h <span className="text-emerald-400 font-bold">X{tier.multiplier}</span>{' '}
-                                  <span className="text-[#FDE68A] font-extrabold">{formatEtbDisplay(winEtb)} ETB</span>
-                                </span>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      );
-                    })()}
+                    {selectedNumbers.length > 0 && (
+                      <div className="pt-1 border-t border-white/10">
+                        <CardPayoutTable
+                          selectedNumbers={selectedNumbers}
+                          stakeCards={Math.max(1, Math.round(stakeEtb * ratePerEtb))}
+                          ratePerEtb={ratePerEtb}
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -3217,7 +3197,17 @@ export function PlayerBetView() {
                   </button>
                 </section>
 
-                {selectedSpotTiers.length > 0 && (() => {
+                {selectedNumbers.length === 0 ? (
+                  <SpotPayoutQuickGuide
+                    stakeEtb={stakeEtb}
+                    ratePerEtb={ratePerEtb}
+                    activeSpotCount={selectedNumbers.length}
+                    onSelectSpotCount={(spot) => {
+                      const picks = drawRandomUniqueNumbers(spot).sort((a, b) => a - b);
+                      setSelectedNumbers(picks);
+                    }}
+                  />
+                ) : selectedSpotTiers.length > 0 ? (() => {
                   const minTier = selectedSpotTiers[0];
                   const maxTier = selectedSpotTiers[selectedSpotTiers.length - 1];
                   const minWinEtb = ratePerEtb > 0 ? minTier.payoutCards / ratePerEtb : minTier.payoutCards;
@@ -3234,7 +3224,7 @@ export function PlayerBetView() {
                       </span>
                     </div>
                   );
-                })()}
+                })() : null}
 
                 {(() => {
                   const isBetClosed = Boolean(
@@ -3675,6 +3665,15 @@ export function PlayerBetView() {
                             })}
                           </div>
 
+                          <CardPayoutTable
+                            selectedNumbers={t.selectedNumbers}
+                            stakeCards={stakeCardsVal}
+                            ratePerEtb={ratePerEtb}
+                            matchedCount={matched.length}
+                            isDrawComplete={isDrawDone}
+                            compact
+                          />
+
                           <div className="flex items-center justify-between gap-2 text-xs pt-1.5 border-t border-white/10 font-mono tabular-nums">
                             <span className="text-slate-100 font-semibold">
                               Bet {formatEtbDisplay(stakeEtbVal)} ETB
@@ -3892,6 +3891,15 @@ export function PlayerBetView() {
                           })}
                         </div>
 
+                        <CardPayoutTable
+                          selectedNumbers={t.selectedNumbers}
+                          stakeCards={stakeCardsVal}
+                          ratePerEtb={ratePerEtb}
+                          matchedCount={liveMatched.length}
+                          isDrawComplete={isRoundDone}
+                          compact
+                        />
+
                         <div className="flex items-center justify-between gap-2 text-xs pt-1.5 border-t border-white/10 font-mono tabular-nums">
                           <span className="text-slate-100 font-semibold">
                             Bet {formatEtbDisplay(stakeEtbVal)} ETB
@@ -4015,6 +4023,14 @@ export function PlayerBetView() {
                       );
                     })}
                   </div>
+
+                  <CardPayoutTable
+                    selectedNumbers={modalTicket.selectedNumbers}
+                    stakeCards={modalTicket.stakeCards ?? 2}
+                    ratePerEtb={ratePerEtb}
+                    matchedCount={modalTicket.matchedNumbers.length}
+                    isDrawComplete={modalTicket.status === 'evaluated'}
+                  />
 
                   <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/10">
                     <div className="text-xs space-y-0.5">
@@ -4306,6 +4322,7 @@ export function PlayerBetView() {
                 theme={activeTheme}
                 brandName={activeClient?.brandName || settings.brandName || 'NexaPlayKeno'}
                 logoVariant={settings.logoVariant}
+                ratePerEtb={ratePerEtb}
               />
             </div>
           </div>

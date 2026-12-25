@@ -39,6 +39,7 @@ import {
   redeemDigitalTicket,
 } from '../services/nexaplayService';
 import { DigitalTicket, DrawRecord } from '../types/nexaplay';
+import { CardPayoutTable, SpotPayoutQuickGuide } from './CardPayoutTable';
 
 interface PcHallCashierDeskProps {
   storeTickets: DigitalTicket[];
@@ -798,17 +799,23 @@ export function PcHallCashierDesk({
               )}
             </div>
 
-            {spotTiers.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
-                {spotTiers.map((tier) => (
-                  <span
-                    key={tier.hits}
-                    className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-200"
-                  >
-                    {tier.hits}/{selectedNumbers.length}: {tier.multiplier}x = {formatEtb(tier.payoutCards / safeRate)} ETB
-                  </span>
-                ))}
-              </div>
+            {selectedNumbers.length === 0 ? (
+              <SpotPayoutQuickGuide
+                stakeEtb={stakeEtb}
+                ratePerEtb={safeRate}
+                onSelectSpotCount={(spot) => {
+                  const picks = drawRandomUniqueNumbers(spot).sort((a, b) => a - b);
+                  setSelectedNumbers(picks);
+                  setTypedNumbers(picks.map((n) => String(n).padStart(2, '0')).join(' '));
+                  setBookError(null);
+                }}
+              />
+            ) : (
+              <CardPayoutTable
+                selectedNumbers={selectedNumbers}
+                stakeCards={stakeCards}
+                ratePerEtb={safeRate}
+              />
             )}
 
             {bookError && (
@@ -868,6 +875,12 @@ export function PcHallCashierDesk({
                   Numbers: {lastBookedTicket.selectedNumbers.map((n) => String(n).padStart(2, '0')).join(' ')} ·{' '}
                   {formatEtb((lastBookedTicket.stakeCards ?? 0) / safeRate)} ETB
                 </p>
+                <CardPayoutTable
+                  selectedNumbers={lastBookedTicket.selectedNumbers}
+                  stakeCards={lastBookedTicket.stakeCards ?? stakeCards}
+                  ratePerEtb={safeRate}
+                  compact
+                />
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
@@ -1095,6 +1108,15 @@ export function PcHallCashierDesk({
                   })}
                 </div>
               </div>
+
+              <CardPayoutTable
+                selectedNumbers={activeCheckTicket.selectedNumbers}
+                stakeCards={activeCheckTicket.stakeCards ?? 2}
+                ratePerEtb={safeRate}
+                matchedCount={activeCheckEval.matchCount}
+                isDrawComplete={activeCheckEval.isFinalized}
+                compact
+              />
 
               {/* Official 20 Drawn Winning Balls for visual double-check */}
               {activeCheckEval.drawnNumbers.length > 0 && (

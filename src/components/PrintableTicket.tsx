@@ -18,6 +18,7 @@ import {
   TicketSecurityBannerSvg,
   TicketWatermarkPatternSvg,
 } from './TicketArtwork';
+import { CardPayoutTable } from './CardPayoutTable';
 
 interface PrintableTicketProps {
   ticket?: DigitalTicket | null;
@@ -30,11 +31,13 @@ export function CompactPassCard({
   theme,
   brandName,
   logoVariant,
+  ratePerEtb = 10,
 }: {
   ticket: DigitalTicket;
   theme: TicketColorTheme;
   brandName: string;
   logoVariant?: 'hexagon' | 'diamond' | 'ring';
+  ratePerEtb?: number;
 }) {
   const matchedSet = new Set(ticket.matchedNumbers || []);
 
@@ -130,6 +133,19 @@ export function CompactPassCard({
           />
         </div>
       </div>
+
+      {/* Printed Payout Breakdown Strip */}
+      <div className="relative z-10 px-3 pb-2.5">
+        <CardPayoutTable
+          selectedNumbers={ticket.selectedNumbers}
+          stakeCards={ticket.stakeCards ?? 2}
+          ratePerEtb={ratePerEtb}
+          matchedCount={matchedSet.size}
+          isDrawComplete={ticket.status === 'evaluated'}
+          variant="print"
+          compact
+        />
+      </div>
     </div>
   );
 }
@@ -178,6 +194,10 @@ export function PrintableTicket({ ticket: propTicket }: PrintableTicketProps = {
     rawEffectiveBrand.toLowerCase().replace(/[^a-z0-9]/g, '') === 'nexaplay'
       ? 'NexaPlayKeno'
       : rawEffectiveBrand;
+  const effectiveRatePerEtb =
+    activeClient?.cardRatePerEtb && activeClient.cardRatePerEtb > 0
+      ? activeClient.cardRatePerEtb
+      : 10;
 
   const selectedSet = useMemo(
     () => new Set(resolvedTicket?.selectedNumbers || []),
@@ -380,6 +400,7 @@ export function PrintableTicket({ ticket: propTicket }: PrintableTicketProps = {
               theme={activeTheme}
               brandName={effectiveBrandName}
               logoVariant={settings.logoVariant}
+              ratePerEtb={effectiveRatePerEtb}
             />
           </div>
 
@@ -428,6 +449,7 @@ export function PrintableTicket({ ticket: propTicket }: PrintableTicketProps = {
               theme={activeTheme}
               brandName={effectiveBrandName}
               logoVariant={settings.logoVariant}
+              ratePerEtb={effectiveRatePerEtb}
             />
           ))}
         </div>
@@ -514,6 +536,16 @@ export function PrintableTicket({ ticket: propTicket }: PrintableTicketProps = {
                   {resolvedTicket.outcomeLabel}
                 </span>
               </div>
+
+              {/* Printed Exact ETB Payout Table */}
+              <CardPayoutTable
+                selectedNumbers={resolvedTicket.selectedNumbers}
+                stakeCards={resolvedTicket.stakeCards ?? 2}
+                ratePerEtb={effectiveRatePerEtb}
+                matchedCount={matchedSet.size}
+                isDrawComplete={resolvedTicket.status === 'evaluated'}
+                variant="print"
+              />
 
               {/* 1-80 Verification Grid */}
               <div className="grid grid-cols-10 gap-1 py-3 border-t border-b border-slate-200">
