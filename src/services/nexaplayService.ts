@@ -1454,33 +1454,46 @@ interface ServerSettlementResponse {
 async function fetchValidateSettleWithTimeout(
   idToken: string,
   body: Record<string, unknown>,
-  timeoutMs = 8000
+  timeoutMs = 15000
 ): Promise<{ res: Response; payload: Partial<ServerSettlementResponse> & { error?: string } }> {
-  const controller = new AbortController();
-  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
-  let res: Response;
-  try {
-    res = await fetch('/api/draws/validate-settle', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('Server validation timed out. Retrying automatically.');
+  const maxAttempts = 2;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch('/api/draws/validate-settle', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      const payload = (await res.json().catch(() => ({}))) as Partial<ServerSettlementResponse> & {
+        error?: string;
+      };
+      if (res.status >= 500 && attempt < maxAttempts) {
+        await new Promise((resolve) => globalThis.setTimeout(resolve, 600));
+        continue;
+      }
+      return { res, payload };
+    } catch (err) {
+      lastError = err;
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => globalThis.setTimeout(resolve, 600));
+        continue;
+      }
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new Error('Server validation timed out. Retrying automatically.');
+      }
+      throw err;
+    } finally {
+      globalThis.clearTimeout(timer);
     }
-    throw err;
-  } finally {
-    globalThis.clearTimeout(timer);
   }
-  const payload = (await res.json().catch(() => ({}))) as Partial<ServerSettlementResponse> & {
-    error?: string;
-  };
-  return { res, payload };
+  throw lastError instanceof Error ? lastError : new Error('Server validation failed.');
 }
 
 export async function completeAndVerifyDraw(
@@ -1587,7 +1600,12 @@ export async function completeAndVerifyDraw(
       .map(([uid, rewardAdd]) => [uid, Math.round(rewardAdd)] as const)
       .filter(([, roundedAdd]) => roundedAdd > 0);
     const winnerSnaps = await Promise.all(
-      winnerEntries.map(([uid]) => getDoc(doc(db, 'users', uid)).catch(() => null))
+      winnerEntries.map(async ([uid]) => {
+        const ref = doc(db, 'users', uid);
+        const first = await getDoc(ref).catch(() => null);
+        if (first && first.exists()) return first;
+        return getDoc(ref).catch(() => null);
+      })
     );
 
     winnerEntries.forEach(([uid, roundedAdd], idx) => {
@@ -1827,11 +1845,11 @@ export async function claimCompletedRoundOwnTickets(
   );
   if (ticketsSnap.empty) return 0;
 
-  const ticketDocsById = new Map<
+  const activeTicketDocs = new Map<
     string,
     { ref: (typeof ticketsSnap.docs)[number]['ref']; data: DigitalTicket }
   >();
-  const ticketInputs: {
+  const activeTicketInputs: {
     id: string;
     userId: string;
     selectedNumbers: number[];
@@ -1840,15 +1858,18 @@ export async function claimCompletedRoundOwnTickets(
     status: DigitalTicket['status'];
     redeemed: boolean;
   }[] = [];
+  const recoveryTicketRefs: (typeof ticketsSnap.docs)[number]['ref'][] = [];
 
   ticketsSnap.forEach((tDoc) => {
     const tData = tDoc.data() as DigitalTicket;
     if (tData.drawId !== draw.id) return;
-    const isUncreditedEvaluatedWin =
-      tData.status === 'evaluated' && (tData.payoutCards ?? 0) > 0 && !tData.autoCredited;
-    if (tData.status !== 'active' && !isUncreditedEvaluatedWin) return;
-    ticketDocsById.set(tDoc.id, { ref: tDoc.ref, data: tData });
-    ticketInputs.push({
+    if (tData.status === 'evaluated' && (tData.payoutCards ?? 0) > 0 && !tData.autoCredited) {
+      recoveryTicketRefs.push(tDoc.ref);
+      return;
+    }
+    if (tData.status !== 'active') return;
+    activeTicketDocs.set(tDoc.id, { ref: tDoc.ref, data: tData });
+    activeTicketInputs.push({
       id: tData.id,
       userId: tData.userId,
       selectedNumbers: sanitizeDrawNumbers(tData.selectedNumbers, 10),
@@ -1859,60 +1880,128 @@ export async function claimCompletedRoundOwnTickets(
     });
   });
 
-  if (ticketInputs.length === 0) return 0;
-
-  const idToken = await auth.currentUser.getIdToken();
-  const { res, payload } = await fetchValidateSettleWithTimeout(idToken, {
-    drawId: draw.id,
-    drawnNumbers: sanitizeDrawNumbers(draw.drawnNumbers, 20),
-    tickets: ticketInputs,
-  });
-  if (!res.ok || !Array.isArray(payload.evaluatedTickets)) {
-    throw new Error(payload.error || `Server validation failed (${res.status}).`);
-  }
-
-  const settlementHash = payload.settlementHash || '';
-  const evalsToApply = payload.evaluatedTickets.filter((ev) => ticketDocsById.has(ev.id)).slice(0, 200);
-  if (evalsToApply.length === 0) return 0;
+  if (recoveryTicketRefs.length === 0 && activeTicketInputs.length === 0) return 0;
 
   const userRef = doc(db, 'users', actor.uid);
-  const creditedAmount = await runTransaction(db, async (tx) => {
-    const userSnap = await tx.get(userRef);
-    const ticketSnaps = await Promise.all(
-      evalsToApply.map((ev) => tx.get(ticketDocsById.get(ev.id)!.ref))
-    );
+  let totalCreditedAmount = 0;
 
-    let ownPayoutCards = 0;
-    const pendingTicketWrites: {
-      ref: ReturnType<typeof doc>;
-      patch: Record<string, unknown>;
-      isWinningTicket: boolean;
-      isRecoveryOnly: boolean;
-    }[] = [];
+  // Path A: Instant zero-API atomic credit for tickets already evaluated as winners with !autoCredited
+  if (recoveryTicketRefs.length > 0) {
+    const recoveredCredited = await runTransaction(db, async (tx) => {
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists()) return 0;
+      const tSnaps = await Promise.all(recoveryTicketRefs.slice(0, 100).map((ref) => tx.get(ref)));
 
-    evalsToApply.forEach((evalTicket, idx) => {
-      const tSnap = ticketSnaps[idx];
-      if (!tSnap.exists()) return;
-      const fresh = tSnap.data() as DigitalTicket;
-      const isUncreditedEvaluatedWin =
-        fresh.status === 'evaluated' && (fresh.payoutCards ?? 0) > 0 && !fresh.autoCredited;
-      if (fresh.status !== 'active' && !isUncreditedEvaluatedWin) return;
-      const effectivePayout = isUncreditedEvaluatedWin
-        ? Math.max(0, Math.round(fresh.payoutCards ?? 0))
-        : evalTicket.payoutCards;
-      if (!fresh.autoCredited && effectivePayout > 0) {
-        ownPayoutCards += effectivePayout;
+      const uData = userSnap.data() as UserProfile;
+      const rawPrevReward =
+        typeof uData.rewardBalance === 'number' && Number.isFinite(uData.rewardBalance)
+          ? Math.max(0, uData.rewardBalance)
+          : 0;
+      const rawPrevWinnings =
+        typeof uData.totalWinningsCards === 'number' && Number.isFinite(uData.totalWinningsCards)
+          ? Math.max(0, uData.totalWinningsCards)
+          : 0;
+      const maxHeadroom = Math.max(
+        0,
+        1_000_000_000 - Math.max(Math.ceil(rawPrevReward), Math.ceil(rawPrevWinnings))
+      );
+      const txCap = Math.min(500_000, maxHeadroom);
+      if (txCap <= 0) return 0;
+
+      let runningCredit = 0;
+      const refsToMarkCredited: ReturnType<typeof doc>[] = [];
+      for (const tSnap of tSnaps) {
+        if (!tSnap.exists()) continue;
+        const fresh = tSnap.data() as DigitalTicket;
+        if (fresh.status !== 'evaluated' || fresh.autoCredited) continue;
+        const payoutVal = Math.max(0, Math.round(fresh.payoutCards ?? 0));
+        if (payoutVal <= 0) continue;
+        if (runningCredit + payoutVal > txCap) continue;
+        runningCredit += payoutVal;
+        refsToMarkCredited.push(tSnap.ref);
       }
-      pendingTicketWrites.push({
-        ref: tSnap.ref,
-        isWinningTicket: effectivePayout > 0,
-        isRecoveryOnly: isUncreditedEvaluatedWin,
-        patch: isUncreditedEvaluatedWin
-          ? {
-              autoCredited: true,
-              updatedAt: serverTimestamp(),
-            }
-          : {
+
+      if (runningCredit <= 0 || refsToMarkCredited.length === 0) return 0;
+
+      const isCleanInts =
+        Number.isInteger(rawPrevReward) && Number.isInteger(rawPrevWinnings);
+      tx.update(userRef, {
+        rewardBalance: isCleanInts
+          ? rawPrevReward + runningCredit
+          : Math.round((rawPrevReward + runningCredit) * 100) / 100,
+        totalWinningsCards: isCleanInts
+          ? rawPrevWinnings + runningCredit
+          : Math.round((rawPrevWinnings + runningCredit) * 100) / 100,
+        lastActiveAt: serverTimestamp(),
+      });
+      for (const ref of refsToMarkCredited) {
+        tx.update(ref, {
+          autoCredited: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return runningCredit;
+    });
+    totalCreditedAmount += recoveredCredited;
+  }
+
+  // Path B: Evaluate active tickets on completed draw via server validation, then credit atomically
+  if (activeTicketInputs.length > 0) {
+    const idToken = await auth.currentUser.getIdToken();
+    const { res, payload } = await fetchValidateSettleWithTimeout(idToken, {
+      drawId: draw.id,
+      drawnNumbers: sanitizeDrawNumbers(draw.drawnNumbers, 20),
+      tickets: activeTicketInputs,
+    });
+    if (!res.ok || !Array.isArray(payload.evaluatedTickets)) {
+      if (totalCreditedAmount > 0) return totalCreditedAmount;
+      throw new Error(payload.error || `Server validation failed (${res.status}).`);
+    }
+
+    const settlementHash = payload.settlementHash || '';
+    const evalsToApply = payload.evaluatedTickets
+      .filter((ev) => activeTicketDocs.has(ev.id))
+      .slice(0, 200);
+
+    if (evalsToApply.length > 0) {
+      const evaluatedCredited = await runTransaction(db, async (tx) => {
+        const userSnap = await tx.get(userRef);
+        const ticketSnaps = await Promise.all(
+          evalsToApply.map((ev) => tx.get(activeTicketDocs.get(ev.id)!.ref))
+        );
+
+        const uData = userSnap.exists() ? (userSnap.data() as UserProfile) : null;
+        const rawPrevReward =
+          uData && typeof uData.rewardBalance === 'number' && Number.isFinite(uData.rewardBalance)
+            ? Math.max(0, uData.rewardBalance)
+            : 0;
+        const rawPrevWinnings =
+          uData && typeof uData.totalWinningsCards === 'number' && Number.isFinite(uData.totalWinningsCards)
+            ? Math.max(0, uData.totalWinningsCards)
+            : 0;
+        const maxHeadroom = Math.max(
+          0,
+          1_000_000_000 - Math.max(Math.ceil(rawPrevReward), Math.ceil(rawPrevWinnings))
+        );
+        const txCap = uData ? Math.min(500_000, maxHeadroom) : 0;
+
+        let runningCredit = 0;
+        const pendingWrites: { ref: ReturnType<typeof doc>; patch: Record<string, unknown> }[] = [];
+
+        evalsToApply.forEach((evalTicket, idx) => {
+          const tSnap = ticketSnaps[idx];
+          if (!tSnap.exists()) return;
+          const fresh = tSnap.data() as DigitalTicket;
+          if (fresh.status !== 'active') return;
+          const payoutVal = Math.max(0, Math.round(evalTicket.payoutCards ?? 0));
+          let markAutoCredited = Boolean(fresh.autoCredited);
+          if (!markAutoCredited && payoutVal > 0 && runningCredit + payoutVal <= txCap) {
+            runningCredit += payoutVal;
+            markAutoCredited = true;
+          }
+          pendingWrites.push({
+            ref: tSnap.ref,
+            patch: {
               matchedNumbers: evalTicket.matchedNumbers,
               matchCount: evalTicket.matchCount,
               outcomeLabel: evalTicket.outcomeLabel,
@@ -1920,66 +2009,50 @@ export async function claimCompletedRoundOwnTickets(
               payoutCards: evalTicket.payoutCards,
               validatedByServer: true,
               validationHash: settlementHash,
-              autoCredited: Boolean(fresh.autoCredited),
+              autoCredited: markAutoCredited,
               redeemed: fresh.redeemed ?? false,
               status: 'evaluated',
               updatedAt: serverTimestamp(),
             },
-      });
-    });
-
-    if (pendingTicketWrites.length === 0) return 0;
-
-    const safeCredit = Math.max(0, Math.min(500_000, Math.round(ownPayoutCards)));
-    let actualCredited = 0;
-    if (safeCredit > 0 && userSnap.exists()) {
-      const uData = userSnap.data() as UserProfile;
-      const rawPrevReward = typeof uData.rewardBalance === 'number' && Number.isFinite(uData.rewardBalance) ? Math.max(0, uData.rewardBalance) : 0;
-      const rawPrevWinnings = typeof uData.totalWinningsCards === 'number' && Number.isFinite(uData.totalWinningsCards) ? Math.max(0, uData.totalWinningsCards) : 0;
-      const maxHeadroom = Math.max(0, 1_000_000_000 - Math.max(Math.ceil(rawPrevReward), Math.ceil(rawPrevWinnings)));
-      actualCredited = Math.min(safeCredit, maxHeadroom);
-      if (actualCredited > 0) {
-        const isCleanInts =
-          Number.isInteger(rawPrevReward) && Number.isInteger(rawPrevWinnings);
-        tx.update(userRef, {
-          rewardBalance: isCleanInts
-            ? rawPrevReward + actualCredited
-            : Math.round((rawPrevReward + actualCredited) * 100) / 100,
-          totalWinningsCards: isCleanInts
-            ? rawPrevWinnings + actualCredited
-            : Math.round((rawPrevWinnings + actualCredited) * 100) / 100,
-          lastActiveAt: serverTimestamp(),
+          });
         });
-      }
-    }
 
-    for (const writeOp of pendingTicketWrites) {
-      if (writeOp.isRecoveryOnly) {
-        if (actualCredited > 0) {
-          tx.update(writeOp.ref, writeOp.patch);
+        if (pendingWrites.length === 0) return 0;
+
+        if (runningCredit > 0 && uData) {
+          const isCleanInts =
+            Number.isInteger(rawPrevReward) && Number.isInteger(rawPrevWinnings);
+          tx.update(userRef, {
+            rewardBalance: isCleanInts
+              ? rawPrevReward + runningCredit
+              : Math.round((rawPrevReward + runningCredit) * 100) / 100,
+            totalWinningsCards: isCleanInts
+              ? rawPrevWinnings + runningCredit
+              : Math.round((rawPrevWinnings + runningCredit) * 100) / 100,
+            lastActiveAt: serverTimestamp(),
+          });
         }
-      } else {
-        tx.update(writeOp.ref, {
-          ...writeOp.patch,
-          ...(writeOp.isWinningTicket && actualCredited > 0 ? { autoCredited: true } : {}),
-        });
-      }
+
+        for (const w of pendingWrites) {
+          tx.update(w.ref, w.patch);
+        }
+        return runningCredit;
+      });
+      totalCreditedAmount += evaluatedCredited;
     }
+  }
 
-    return actualCredited;
-  });
-
-  if (creditedAmount > 0) {
+  if (totalCreditedAmount > 0) {
     void createNotification(
       actor.uid,
       'user',
       'ticket',
       'Winning Reward Credited',
-      `+${creditedAmount.toLocaleString()} Cards credited from round ${draw.drawCode}.`
+      `+${totalCreditedAmount.toLocaleString()} Cards credited from round ${draw.drawCode}.`
     ).catch(() => undefined);
   }
 
-  return creditedAmount;
+  return totalCreditedAmount;
 }
 
 export async function healCompletedDrawPendingTickets(

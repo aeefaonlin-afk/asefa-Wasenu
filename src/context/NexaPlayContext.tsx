@@ -42,6 +42,7 @@ import {
   completeAndVerifyDraw,
   createNewDraw,
   drawNextBallForLiveDraw,
+  getDrawById,
   healCompletedDrawPendingTickets,
   recordUserLinkEntry,
   triggerDrawFromSchedule,
@@ -2260,8 +2261,25 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
   const claimRetryTimersRef = useRef<Record<string, number>>({});
   const [claimRetryTick, setClaimRetryTick] = useState(0);
 
+  const missingDrawFetchRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
+    const triggerReconnectClaim = () => {
+      claimRetryAttemptsRef.current = {};
+      healRetryAttemptsRef.current = {};
+      claimedDrawIdsRef.current.clear();
+      healedOperatorDrawIdsRef.current.clear();
+      missingDrawFetchRef.current.clear();
+      setClaimRetryTick((t) => t + 1);
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') triggerReconnectClaim();
+    };
+    window.addEventListener('online', triggerReconnectClaim);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
+      window.removeEventListener('online', triggerReconnectClaim);
+      document.removeEventListener('visibilitychange', handleVisibility);
       Object.values(claimRetryTimersRef.current).forEach((tid) => window.clearTimeout(tid));
       claimRetryTimersRef.current = {};
     };
@@ -2270,25 +2288,55 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!authReady || !firebaseUser || !profile) return;
     const completedByDrawId = new Map<string, DrawRecord>();
+    const knownDrawIds = new Set<string>();
     for (const d of draws) {
+      knownDrawIds.add(d.id);
       if (d.status === 'completed' && d.drawnNumbers.length >= 20) {
         completedByDrawId.set(d.id, d);
       }
     }
     const pendingOwnDrawIds = new Set<string>();
     const pendingAllDrawIds = new Set<string>();
+    const missingDrawIds = new Set<string>();
     for (const t of tickets) {
-      if (!completedByDrawId.has(t.drawId)) continue;
       const needsSettleOrCredit =
         t.status === 'active' ||
         (t.status === 'evaluated' && (t.payoutCards ?? 0) > 0 && !t.autoCredited);
-      if (needsSettleOrCredit) {
+      if (!needsSettleOrCredit) continue;
+      if (completedByDrawId.has(t.drawId)) {
         pendingAllDrawIds.add(t.drawId);
         if (t.userId === profile.uid) {
           pendingOwnDrawIds.add(t.drawId);
         }
+      } else if (!knownDrawIds.has(t.drawId) && !missingDrawFetchRef.current.has(t.drawId)) {
+        missingDrawIds.add(t.drawId);
       }
     }
+
+    const isOperatorScope =
+      (role === 'owner' || role === 'admin') && initialUrlIntent.entryType !== 'play';
+
+    // Fetch any completed draws that fell outside the live draws snapshot so no win is ever skipped
+    missingDrawIds.forEach((drawId) => {
+      missingDrawFetchRef.current.add(drawId);
+      void getDrawById(drawId)
+        .then((fetched) => {
+          if (!fetched || fetched.status !== 'completed' || fetched.drawnNumbers.length < 20) {
+            return;
+          }
+          void claimCompletedRoundOwnTickets(profile, fetched).catch(() => {
+            missingDrawFetchRef.current.delete(drawId);
+          });
+          if (isOperatorScope) {
+            void healCompletedDrawPendingTickets(profile, fetched).catch(() => {
+              missingDrawFetchRef.current.delete(drawId);
+            });
+          }
+        })
+        .catch(() => {
+          missingDrawFetchRef.current.delete(drawId);
+        });
+    });
 
     pendingOwnDrawIds.forEach((drawId) => {
       if (claimedDrawIdsRef.current.has(drawId)) return;
@@ -2303,17 +2351,16 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
           claimedDrawIdsRef.current.delete(drawId);
           const attempts = (claimRetryAttemptsRef.current[drawId] ?? 0) + 1;
           claimRetryAttemptsRef.current[drawId] = attempts;
-          if (attempts <= 6 && !claimRetryTimersRef.current[`own:${drawId}`]) {
+          const retryDelayMs = Math.min(30_000, 2000 * attempts);
+          if (!claimRetryTimersRef.current[`own:${drawId}`]) {
             claimRetryTimersRef.current[`own:${drawId}`] = window.setTimeout(() => {
               delete claimRetryTimersRef.current[`own:${drawId}`];
               setClaimRetryTick((t) => t + 1);
-            }, 2500 * attempts);
+            }, retryDelayMs);
           }
         });
     });
 
-    const isOperatorScope =
-      (role === 'owner' || role === 'admin') && initialUrlIntent.entryType !== 'play';
     if (isOperatorScope) {
       pendingAllDrawIds.forEach((drawId) => {
         if (healedOperatorDrawIdsRef.current.has(drawId)) return;
@@ -2328,11 +2375,12 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
             healedOperatorDrawIdsRef.current.delete(drawId);
             const attempts = (healRetryAttemptsRef.current[drawId] ?? 0) + 1;
             healRetryAttemptsRef.current[drawId] = attempts;
-            if (attempts <= 6 && !claimRetryTimersRef.current[`heal:${drawId}`]) {
+            const retryDelayMs = Math.min(30_000, 2500 * attempts);
+            if (!claimRetryTimersRef.current[`heal:${drawId}`]) {
               claimRetryTimersRef.current[`heal:${drawId}`] = window.setTimeout(() => {
                 delete claimRetryTimersRef.current[`heal:${drawId}`];
                 setClaimRetryTick((t) => t + 1);
-              }, 2500 * attempts);
+              }, retryDelayMs);
             }
           });
       });

@@ -53,8 +53,10 @@ import {
 import { TicketColorThemeId, getTicketTheme } from '../lib/ticketThemes';
 import { publishTvCounterSync } from '../lib/tvLiveSync';
 import {
+  claimCompletedRoundOwnTickets,
   createOrGetOpenDraw,
   drawRandomUniqueNumbers,
+  getDrawById,
   issueDigitalTicket,
   lookupTicketByQrOrCode,
   markNotificationRead,
@@ -236,6 +238,8 @@ export function PlayerBetView() {
   const [modalTicket, setModalTicket] = useState<DigitalTicket | null>(null);
   const [pendingAutoPrintTicket, setPendingAutoPrintTicket] = useState<DigitalTicket | null>(null);
   const [copiedPassLink, setCopiedPassLink] = useState(false);
+  const [claimingTicketId, setClaimingTicketId] = useState<string | null>(null);
+  const [claimFeedback, setClaimFeedback] = useState<{ ticketId: string; msg: string; isError?: boolean } | null>(null);
 
   // QR ?verify= modal state
   const [verifiedTicket, setVerifiedTicket] = useState<DigitalTicket | null>(null);
@@ -1157,6 +1161,50 @@ export function PlayerBetView() {
       setStakeInputText(String(maxAllowedStakeEtb));
     }
   }, [hasPlayableBalance, stakeEtb, maxAllowedStakeEtb]);
+
+  const handleClaimTicketWin = async (ticket: DigitalTicket) => {
+    if (!profile || claimingTicketId) return;
+    setClaimingTicketId(ticket.id);
+    setClaimFeedback(null);
+    try {
+      let target = draws.find((d) => d.id === ticket.drawId) || null;
+      if (!target) {
+        target = await getDrawById(ticket.drawId);
+      }
+      if (!target || target.status !== 'completed' || target.drawnNumbers.length < 20) {
+        setClaimFeedback({
+          ticketId: ticket.id,
+          msg: 'Round is still finishing. Please wait a moment.',
+          isError: true,
+        });
+        return;
+      }
+      const addedCards = await claimCompletedRoundOwnTickets(profile, target);
+      if (addedCards > 0) {
+        const addedEtb = addedCards / ratePerEtb;
+        setClaimFeedback({
+          ticketId: ticket.id,
+          msg: `+${formatEtbDisplay(addedEtb)} ETB added to your balance!`,
+        });
+        if (modalTicket && modalTicket.id === ticket.id) {
+          setModalTicket({ ...modalTicket, autoCredited: true });
+        }
+      } else {
+        setClaimFeedback({
+          ticketId: ticket.id,
+          msg: 'Balance already updated.',
+        });
+      }
+    } catch (err) {
+      setClaimFeedback({
+        ticketId: ticket.id,
+        msg: err instanceof Error ? err.message : 'Could not add win yet. Retry.',
+        isError: true,
+      });
+    } finally {
+      setClaimingTicketId(null);
+    }
+  };
 
   useEffect(() => {
     if (!hasPlayableBalance && selectedNumbers.length > 0) {
@@ -3432,16 +3480,47 @@ export function PlayerBetView() {
                         <span className="text-slate-100 font-semibold">
                           Bet {formatEtbDisplay(stakeEtbVal)} ETB
                         </span>
-                        <span className={`font-bold ${t.status === 'voided' ? 'text-red-400' : isWin ? 'text-[#00A859]' : isRoundDone ? 'text-rose-400' : 'text-amber-400'}`}>
-                          {t.status === 'voided'
-                            ? 'Voided'
-                            : isWin
-                              ? `+${formatEtbDisplay(payoutEtb)} ETB${t.autoCredited ? ' Added' : ' Crediting...'}`
-                              : !isRoundDone
-                                ? 'Waiting'
-                                : `-${formatEtbDisplay(stakeEtbVal)} ETB`}
+                        <span className={`font-bold flex items-center gap-1.5 ${t.status === 'voided' ? 'text-red-400' : isWin ? 'text-[#00A859]' : isRoundDone ? 'text-rose-400' : 'text-amber-400'}`}>
+                          {t.status === 'voided' ? (
+                            'Voided'
+                          ) : isWin ? (
+                            t.autoCredited ? (
+                              `+${formatEtbDisplay(payoutEtb)} ETB Added`
+                            ) : (
+                              <>
+                                <span>+{formatEtbDisplay(payoutEtb)} ETB</span>
+                                <span
+                                  role="button"
+                                  tabIndex={0}
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    void handleClaimTicketWin(t);
+                                  }}
+                                  onKeyDown={(ev) => {
+                                    if (ev.key === 'Enter' || ev.key === ' ') {
+                                      ev.preventDefault();
+                                      ev.stopPropagation();
+                                      void handleClaimTicketWin(t);
+                                    }
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-[#00A859] text-white text-[10px] font-extrabold hover:brightness-110 cursor-pointer"
+                                >
+                                  {claimingTicketId === t.id ? 'Adding...' : 'Add Win'}
+                                </span>
+                              </>
+                            )
+                          ) : !isRoundDone ? (
+                            'Waiting'
+                          ) : (
+                            `-${formatEtbDisplay(stakeEtbVal)} ETB`
+                          )}
                         </span>
                       </div>
+                      {claimFeedback?.ticketId === t.id && (
+                        <p className={`text-[10px] font-mono ${claimFeedback.isError ? 'text-rose-300' : 'text-emerald-300'}`}>
+                          {claimFeedback.msg}
+                        </p>
+                      )}
                     </button>
                   );
                 })
@@ -3905,7 +3984,7 @@ export function PlayerBetView() {
                             Bet {formatEtbDisplay(stakeEtbVal)} ETB
                           </span>
                           <span
-                            className={`font-bold ${
+                            className={`font-bold flex items-center gap-1.5 ${
                               t.status === 'voided'
                                 ? 'text-red-400'
                                 : isTicketWinner
@@ -3915,15 +3994,46 @@ export function PlayerBetView() {
                                     : 'text-rose-400'
                             }`}
                           >
-                            {t.status === 'voided'
-                              ? 'Voided'
-                              : isTicketWinner
-                                ? `+${formatEtbDisplay(payoutEtbVal)} ETB${t.autoCredited ? ' Added' : ' Crediting...'}`
-                                : !isRoundDone
-                                  ? 'Waiting'
-                                  : `-${formatEtbDisplay(stakeEtbVal)} ETB`}
+                            {t.status === 'voided' ? (
+                              'Voided'
+                            ) : isTicketWinner ? (
+                              t.autoCredited ? (
+                                `+${formatEtbDisplay(payoutEtbVal)} ETB Added`
+                              ) : (
+                                <>
+                                  <span>+{formatEtbDisplay(payoutEtbVal)} ETB</span>
+                                  <span
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={(ev) => {
+                                      ev.stopPropagation();
+                                      void handleClaimTicketWin(t);
+                                    }}
+                                    onKeyDown={(ev) => {
+                                      if (ev.key === 'Enter' || ev.key === ' ') {
+                                        ev.preventDefault();
+                                        ev.stopPropagation();
+                                        void handleClaimTicketWin(t);
+                                      }
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-[#00A859] text-white text-[10px] font-extrabold hover:brightness-110 cursor-pointer"
+                                  >
+                                    {claimingTicketId === t.id ? 'Adding...' : 'Add Win'}
+                                  </span>
+                                </>
+                              )
+                            ) : !isRoundDone ? (
+                              'Waiting'
+                            ) : (
+                              `-${formatEtbDisplay(stakeEtbVal)} ETB`
+                            )}
                           </span>
                         </div>
+                        {claimFeedback?.ticketId === t.id && (
+                          <p className={`text-[10px] font-mono ${claimFeedback.isError ? 'text-rose-300' : 'text-emerald-300'}`}>
+                            {claimFeedback.msg}
+                          </p>
+                        )}
                       </button>
                     );
                   })
@@ -4039,9 +4149,29 @@ export function PlayerBetView() {
                       )}
                       <p className="font-semibold text-white">{modalTicket.outcomeLabel}</p>
                       {(modalTicket.payoutCards ?? 0) > 0 && (
-                        <p className="font-mono font-bold text-[#00A859]">
-                          Won +{formatEtbDisplay((modalTicket.payoutCards ?? 0) / ratePerEtb)} ETB
-                        </p>
+                        <div className="space-y-1">
+                          <p className="font-mono font-bold text-[#00A859]">
+                            Won +{formatEtbDisplay((modalTicket.payoutCards ?? 0) / ratePerEtb)} ETB{' '}
+                            {modalTicket.autoCredited ? '(Added)' : ''}
+                          </p>
+                          {!modalTicket.autoCredited && modalTicket.status === 'evaluated' && (
+                            <button
+                              type="button"
+                              disabled={claimingTicketId === modalTicket.id}
+                              onClick={() => void handleClaimTicketWin(modalTicket)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#00A859] hover:brightness-110 disabled:opacity-60 text-white text-[11px] font-extrabold cursor-pointer"
+                            >
+                              {claimingTicketId === modalTicket.id
+                                ? 'Adding to balance...'
+                                : `Add +${formatEtbDisplay((modalTicket.payoutCards ?? 0) / ratePerEtb)} ETB Now`}
+                            </button>
+                          )}
+                          {claimFeedback?.ticketId === modalTicket.id && (
+                            <p className={`text-[10px] font-mono ${claimFeedback.isError ? 'text-rose-300' : 'text-emerald-300'}`}>
+                              {claimFeedback.msg}
+                            </p>
+                          )}
+                        </div>
                       )}
                       <p className="text-[11px] text-slate-500">{formatTimestamp(modalTicket.createdAt)}</p>
                     </div>
