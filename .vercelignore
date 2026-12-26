@@ -1,0 +1,14 @@
+node_modules
+dist
+build
+coverage
+.git
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+.nexaplay-house-ledger.json
+public/assets/aistudio
+DRAFT_firestore.rules
+security_spec.md
