@@ -3,7 +3,6 @@ import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 import { attemptChunkRecoveryReload, isChunkLoadError } from './lib/lazyRetry';
-import { CANONICAL_PUBLIC_ORIGIN } from './lib/publicLinks';
 
 const SW_RELOAD_GUARD_KEY = 'nxp_sw_reload_at';
 const SW_RELOAD_COOLDOWN_MS = 15_000;
@@ -74,11 +73,6 @@ function registerAutoUpdatePwa(): void {
 
 if (typeof window !== 'undefined') {
   const currentUrl = new URL(window.location.href);
-  if (currentUrl.hostname.startsWith('ais-pre-')) {
-    window.location.replace(
-      `${CANONICAL_PUBLIC_ORIGIN}${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`
-    );
-  }
   if (currentUrl.searchParams.has('_r')) {
     currentUrl.searchParams.delete('_r');
     window.history.replaceState(null, '', currentUrl.pathname + currentUrl.search + currentUrl.hash);
