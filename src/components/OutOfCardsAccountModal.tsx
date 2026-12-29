@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -9,15 +9,20 @@ import {
   Copy,
   Crown,
   HelpCircle,
+  ImagePlus,
   Landmark,
   LogOut,
   RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Store,
+  Trash2,
   Wallet,
   X,
 } from 'lucide-react';
 import { useNexaPlay } from '../context/NexaPlayContext';
+import { auth } from '../lib/firebase';
 import {
   OWNER_PAYMENT_ACCOUNTS,
   createSupportTicket,
@@ -29,6 +34,10 @@ import {
   getPaymentRefFormatHint,
   validateBankTransactionRef,
 } from '../lib/paymentRefValidation';
+import {
+  ReceiptVerificationResult,
+  compressReceiptImageToBase64,
+} from '../lib/receiptVerification';
 import { ClientPlatform } from '../types/nexaplay';
 
 interface OutOfCardsAccountModalProps {
@@ -86,6 +95,20 @@ export function OutOfCardsAccountModal({
     detailValue: string;
   } | null>(null);
 
+  // Real payment screenshot verification state
+  const [screenshotPreviewUrl, setScreenshotPreviewUrl] = useState<string | null>(null);
+  const [verifyingScreenshot, setVerifyingScreenshot] = useState(false);
+  const [screenshotResult, setScreenshotResult] = useState<ReceiptVerificationResult | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const actionLockRef = useRef(false);
+  const verifyLockRef = useRef(false);
+
+  const resetScreenshotVerification = () => {
+    setScreenshotPreviewUrl(null);
+    setScreenshotResult(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
@@ -93,6 +116,7 @@ export function OutOfCardsAccountModal({
     setStatusMessage(null);
     setSubmittedConfirmation(null);
     setSecondsLeft(19 * 60 + 59);
+    resetScreenshotVerification();
   }, [open, initialTab]);
 
   useEffect(() => {
@@ -273,10 +297,79 @@ export function OutOfCardsAccountModal({
     }
   };
 
+  const handleScreenshotSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || verifyLockRef.current) return;
+    verifyLockRef.current = true;
+    setVerifyingScreenshot(true);
+    setScreenshotResult(null);
+    setErrorMessage(null);
+
+    try {
+      const cleanCash = Math.max(10, Math.round(Number(playerDepositEtb) || 0));
+      const { base64, mimeType, previewUrl } = await compressReceiptImageToBase64(file);
+      setScreenshotPreviewUrl(previewUrl);
+
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        throw new Error('Please sign in first to verify your payment screenshot.');
+      }
+      const idToken = await currentUser.getIdToken();
+      const res = await fetch('/api/payments/verify-screenshot', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          imageBase64: base64,
+          mimeType,
+          channel: selectedChannel,
+          claimedAmountEtb: cleanCash,
+          claimedRef: depositRef.trim() || undefined,
+          expectedReceiverName: activeChannel.holder,
+          expectedReceiverAccount: activeChannel.account,
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as ReceiptVerificationResult;
+      if (!res.ok && !Array.isArray(data.checks)) {
+        throw new Error(data.reason || 'Screenshot verification failed. Try again.');
+      }
+
+      setScreenshotResult(data);
+      if (data.approved && data.extracted?.detectedTransactionId) {
+        setDepositRef(data.extracted.detectedTransactionId);
+      } else if (!data.approved && data.reason) {
+        setErrorMessage(data.reason);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to verify screenshot right now.';
+      setScreenshotResult({
+        approved: false,
+        reason: msg,
+        summary: 'Verification did not pass.',
+        checks: [],
+      });
+      setErrorMessage(msg);
+    } finally {
+      verifyLockRef.current = false;
+      setVerifyingScreenshot(false);
+    }
+  };
+
   const handleSendPlayerDepositNotice = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!profile) return;
+    if (!profile || actionLockRef.current) return;
     const cleanCash = Math.max(10, Math.round(Number(playerDepositEtb) || 0));
+
+    if (!screenshotResult?.approved || !screenshotResult.verifiedTag) {
+      setErrorMessage(
+        'Upload a real, recent payment screenshot first so the system can verify date, time, amount, and receipt authenticity.'
+      );
+      return;
+    }
+
     const refCheck = validateBankTransactionRef(depositRef, selectedChannel);
     if (!refCheck.valid) {
       setErrorMessage(
@@ -284,6 +377,7 @@ export function OutOfCardsAccountModal({
       );
       return;
     }
+    actionLockRef.current = true;
     setSendingRequest(true);
     setErrorMessage(null);
     setStatusMessage(null);
@@ -293,9 +387,11 @@ export function OutOfCardsAccountModal({
         resolvedBranch,
         cleanCash,
         activeChannel.label,
-        refCheck.normalizedRef
+        refCheck.normalizedRef,
+        screenshotResult.verifiedTag
       );
       setDepositRef('');
+      resetScreenshotVerification();
       setSubmittedConfirmation({
         kind: 'deposit',
         amountEtb: cleanCash,
@@ -307,6 +403,7 @@ export function OutOfCardsAccountModal({
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Error');
     } finally {
+      actionLockRef.current = false;
       setSendingRequest(false);
     }
   };
@@ -334,6 +431,8 @@ export function OutOfCardsAccountModal({
           ? 'Awash Bank'
           : 'Telebirr';
 
+    if (actionLockRef.current) return;
+    actionLockRef.current = true;
     setSendingRequest(true);
     setErrorMessage(null);
     setStatusMessage(null);
@@ -357,6 +456,7 @@ export function OutOfCardsAccountModal({
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Error');
     } finally {
+      actionLockRef.current = false;
       setSendingRequest(false);
     }
   };
@@ -488,6 +588,7 @@ export function OutOfCardsAccountModal({
                     setSelectedChannel(id);
                     setCopiedAccount(false);
                     setSubmittedConfirmation(null);
+                    resetScreenshotVerification();
                   }}
                   className={`h-11 rounded-2xl border px-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                     active
@@ -593,7 +694,12 @@ export function OutOfCardsAccountModal({
                     <button
                       key={amt}
                       type="button"
-                      onClick={() => setPlayerDepositEtb(amt)}
+                      onClick={() => {
+                        if (playerDepositEtb !== amt) {
+                          setPlayerDepositEtb(amt);
+                          resetScreenshotVerification();
+                        }
+                      }}
                       className={`h-9 rounded-xl font-mono text-xs font-bold border cursor-pointer transition-colors ${
                         playerDepositEtb === amt
                           ? 'bg-lime-400/25 border-lime-500 text-slate-950'
@@ -615,7 +721,10 @@ export function OutOfCardsAccountModal({
                       min={10}
                       step={10}
                       value={playerDepositEtb}
-                      onChange={(e) => setPlayerDepositEtb(Math.max(10, Number(e.target.value) || 10))}
+                      onChange={(e) => {
+                        setPlayerDepositEtb(Math.max(10, Number(e.target.value) || 10));
+                        resetScreenshotVerification();
+                      }}
                       aria-label="Deposit ETB amount"
                       className="w-24 rounded-xl bg-slate-100 border border-slate-200 px-3 py-1.5 font-mono font-bold text-slate-950 focus:outline-none focus:border-lime-500"
                     />
@@ -775,13 +884,138 @@ export function OutOfCardsAccountModal({
                 </div>
               </div>
 
-              {/* Bright Lime Confirm Button Matching Screenshot */}
+              {/* Step 4: Real Payment Screenshot Verification */}
+              <div className="space-y-2">
+                <div className="flex items-start gap-2.5">
+                  <span className="w-6 h-6 rounded-full bg-slate-200 text-slate-800 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                    4
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs sm:text-[13px] font-semibold text-slate-900 leading-snug">
+                      Upload Real Payment Screenshot (Required)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Auto-checks receipt authenticity, date, time, amount, receiver &amp; Tx ID.
+                    </p>
+                  </div>
+                </div>
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => void handleScreenshotSelected(e)}
+                  className="hidden"
+                  aria-label="Upload payment screenshot"
+                />
+
+                {!screenshotPreviewUrl ? (
+                  <button
+                    type="button"
+                    disabled={verifyingScreenshot}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full rounded-2xl border-2 border-dashed border-slate-300 hover:border-emerald-500 bg-white px-4 py-4 flex flex-col items-center justify-center gap-1.5 text-slate-700 hover:text-emerald-700 cursor-pointer transition-colors"
+                  >
+                    <ImagePlus className="w-6 h-6 text-emerald-600" />
+                    <span className="text-xs font-bold">
+                      Tap to upload {activeChannel.shortLabel} screenshot
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      JPG / PNG / WebP · Must show date, time, amount &amp; Tx ID
+                    </span>
+                  </button>
+                ) : (
+                  <div className="rounded-2xl border border-slate-200 bg-white p-2.5 space-y-2.5">
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={screenshotPreviewUrl}
+                        alt="Uploaded receipt preview"
+                        className="w-14 h-16 object-cover rounded-xl border border-slate-200 shrink-0"
+                      />
+                      <div className="flex-1 min-w-0 space-y-1">
+                        {verifyingScreenshot ? (
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-700">
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                            <span>Verifying receipt, date &amp; time...</span>
+                          </div>
+                        ) : screenshotResult?.approved ? (
+                          <div className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-700">
+                            <ShieldCheck className="w-4 h-4 shrink-0" />
+                            <span>Real Screenshot Verified!</span>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 text-xs font-extrabold text-rose-700">
+                            <ShieldAlert className="w-4 h-4 shrink-0" />
+                            <span>Screenshot Rejected</span>
+                          </div>
+                        )}
+                        <p className="text-[10px] text-slate-600 leading-snug">
+                          {verifyingScreenshot
+                            ? 'Inspecting screenshot authenticity against server time...'
+                            : screenshotResult?.summary || screenshotResult?.reason || ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={verifyingScreenshot}
+                        onClick={() => resetScreenshotVerification()}
+                        title="Remove screenshot"
+                        aria-label="Remove screenshot"
+                        className="p-2 rounded-xl bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {!verifyingScreenshot && screenshotResult && screenshotResult.checks.length > 0 && (
+                      <div className="grid grid-cols-2 gap-1 pt-1 border-t border-slate-100">
+                        {screenshotResult.checks.map((chk) => (
+                          <div
+                            key={chk.key}
+                            title={chk.detail}
+                            className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold ${
+                              chk.passed
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                : 'bg-rose-50 text-rose-800 border border-rose-200'
+                            }`}
+                          >
+                            {chk.passed ? (
+                              <Check className="w-3 h-3 shrink-0 text-emerald-600" />
+                            ) : (
+                              <X className="w-3 h-3 shrink-0 text-rose-600" />
+                            )}
+                            <span className="truncate">{chk.label}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {!verifyingScreenshot && screenshotResult && !screenshotResult.approved && (
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="w-full h-9 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer"
+                      >
+                        Upload Another Screenshot
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Bright Lime Confirm Button */}
               <button
                 type="submit"
-                disabled={sendingRequest}
-                className="w-full h-12 rounded-2xl bg-lime-400 hover:bg-lime-300 disabled:opacity-50 text-slate-950 text-sm font-extrabold tracking-wide cursor-pointer shadow-sm transition-colors"
+                disabled={sendingRequest || verifyingScreenshot || !screenshotResult?.approved}
+                className="w-full h-12 rounded-2xl bg-lime-400 hover:bg-lime-300 disabled:opacity-45 text-slate-950 text-sm font-extrabold tracking-wide cursor-pointer shadow-sm transition-colors"
               >
-                {sendingRequest ? 'Sending...' : 'Confirm'}
+                {sendingRequest
+                  ? 'Sending...'
+                  : verifyingScreenshot
+                    ? 'Verifying Screenshot...'
+                    : !screenshotResult?.approved
+                      ? 'Upload & Verify Screenshot First'
+                      : 'Confirm Verified Deposit'}
               </button>
             </form>
           ) : (

@@ -6,6 +6,7 @@ import zlib from 'node:zlib';
 import express, { NextFunction, Request, Response } from 'express';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { GoogleGenAI } from '@google/genai';
 import {
   SettlementTicketInput,
   evaluateTicketsAgainstDraw,
@@ -18,6 +19,12 @@ import {
   planProtectedDrawSet,
   resolveEffectivePayoutRatio,
 } from './src/lib/kenoRiskEngine';
+import { validateBankTransactionRef } from './src/lib/paymentRefValidation';
+import type {
+  ReceiptChannelId,
+  ReceiptCheckItem,
+  ReceiptVerificationExtracted,
+} from './src/lib/receiptVerification';
 
 const ROOT_DIR = process.cwd();
 const CONFIG_PATH = path.join(ROOT_DIR, 'firebase-applet-config.json');
@@ -334,6 +341,121 @@ function storePlannedDrawSet(drawId: string, numbers: number[]): void {
   });
 }
 
+// Persistent registry of verified payment screenshot hashes & transaction IDs (anti-replay)
+const VERIFIED_RECEIPTS_PATH = path.join(ROOT_DIR, '.nexaplay-verified-receipts.json');
+const MAX_VERIFIED_RECEIPTS = 5000;
+
+interface VerifiedReceiptRegistry {
+  hashes: string[];
+  txRefs: string[];
+}
+
+function loadVerifiedReceiptRegistry(): { hashes: Set<string>; txRefs: Set<string> } {
+  try {
+    if (fs.existsSync(VERIFIED_RECEIPTS_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(VERIFIED_RECEIPTS_PATH, 'utf8')) as Partial<VerifiedReceiptRegistry>;
+      const hashes = Array.isArray(raw.hashes)
+        ? raw.hashes.filter((s): s is string => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s))
+        : [];
+      const txRefs = Array.isArray(raw.txRefs)
+        ? raw.txRefs.filter((s): s is string => typeof s === 'string' && s.length >= 6 && s.length <= 40)
+        : [];
+      return {
+        hashes: new Set(hashes.slice(-MAX_VERIFIED_RECEIPTS)),
+        txRefs: new Set(txRefs.slice(-MAX_VERIFIED_RECEIPTS)),
+      };
+    }
+  } catch {
+    // Clean fallback
+  }
+  return { hashes: new Set(), txRefs: new Set() };
+}
+
+const verifiedReceipts = loadVerifiedReceiptRegistry();
+
+function saveVerifiedReceiptEntry(imageHash: string, txRefUpper: string): void {
+  if (verifiedReceipts.hashes.size >= MAX_VERIFIED_RECEIPTS) {
+    const oldest = verifiedReceipts.hashes.values().next().value;
+    if (oldest !== undefined) verifiedReceipts.hashes.delete(oldest);
+  }
+  verifiedReceipts.hashes.add(imageHash);
+
+  if (verifiedReceipts.txRefs.size >= MAX_VERIFIED_RECEIPTS) {
+    const oldest = verifiedReceipts.txRefs.values().next().value;
+    if (oldest !== undefined) verifiedReceipts.txRefs.delete(oldest);
+  }
+  verifiedReceipts.txRefs.add(txRefUpper);
+
+  try {
+    const payload: VerifiedReceiptRegistry = {
+      hashes: Array.from(verifiedReceipts.hashes),
+      txRefs: Array.from(verifiedReceipts.txRefs),
+    };
+    fs.writeFileSync(VERIFIED_RECEIPTS_PATH, JSON.stringify(payload), 'utf8');
+  } catch {
+    // Best-effort persistence on ephemeral hosts
+  }
+}
+
+function detectImageMagicMime(buf: Buffer): 'image/jpeg' | 'image/png' | 'image/webp' | null {
+  if (buf.length < 16) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function parseReceiptTimestampMs(isoRaw: string | null | undefined): number | null {
+  if (!isoRaw || typeof isoRaw !== 'string') return null;
+  const trimmed = isoRaw.trim();
+  if (!trimmed) return null;
+  // Match YYYY-MM-DD[T ]HH:mm(:ss)?(Z|[+-]HH:MM)?
+  const m = trimmed.match(
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2}))?)?(Z|[+-]\d{2}:?\d{2})?$/i
+  );
+  if (m) {
+    const [, y, mo, d, hh = '00', mm = '00', ss = '00', tz] = m;
+    // Default to Ethiopia EAT (+03:00) when no explicit timezone is printed on receipt
+    const normalizedTz = tz ? tz.replace(/^([+-]\d{2})(\d{2})$/, '$1:$2') : '+03:00';
+    const candidate = `${y}-${mo}-${d}T${hh}:${mm}:${ss}${normalizedTz}`;
+    const ms = Date.parse(candidate);
+    if (Number.isFinite(ms)) return ms;
+  }
+  const fallback = Date.parse(trimmed);
+  return Number.isFinite(fallback) ? fallback : null;
+}
+
+function formatEatTimestamp(ms: number): string {
+  const eatDate = new Date(ms + 3 * 60 * 60 * 1000);
+  const y = eatDate.getUTCFullYear();
+  const mo = String(eatDate.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(eatDate.getUTCDate()).padStart(2, '0');
+  const hh = String(eatDate.getUTCHours()).padStart(2, '0');
+  const mm = String(eatDate.getUTCMinutes()).padStart(2, '0');
+  return `${y}-${mo}-${d} ${hh}:${mm} EAT`;
+}
+
+let cachedGeminiClient: GoogleGenAI | null = null;
+let cachedGeminiKey = '';
+
+function getServerGeminiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  if (!cachedGeminiClient || cachedGeminiKey !== apiKey) {
+    cachedGeminiKey = apiKey;
+    cachedGeminiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedGeminiClient;
+}
+
 function parseLightweightRiskTickets(rawList: unknown): SettlementTicketInput[] {
   if (!Array.isArray(rawList)) return [];
   const cap = Math.min(rawList.length, 5000);
@@ -420,6 +542,7 @@ async function requireVerifiedFirebaseToken(
 export function createApiApp() {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
@@ -431,6 +554,453 @@ export function createApiApp() {
   if (!process.env.VERCEL) {
     app.use(createMobilePayloadMiddleware(process.env.NODE_ENV !== 'production'));
   }
+
+  // Real payment screenshot verification route (higher JSON body limit strictly scoped here)
+  app.post(
+    '/api/payments/verify-screenshot',
+    express.json({ limit: '10mb' }),
+    (req, res, next) => void requireVerifiedFirebaseToken(req as AuthenticatedRequest, res, next),
+    async (req, res) => {
+      const uid = (req as AuthenticatedRequest).verifiedUser?.uid || req.ip || 'anon';
+      const retryAfter = checkRateLimit(`verify-ss:${uid}`, 15, 60_000);
+      if (retryAfter !== null) {
+        res.setHeader('Retry-After', String(retryAfter));
+        res.status(429).json({
+          approved: false,
+          reason: 'Too many verification attempts. Please wait a minute and try again.',
+          summary: 'Rate limit reached.',
+          checks: [],
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        imageBase64?: unknown;
+        mimeType?: unknown;
+        channel?: unknown;
+        claimedAmountEtb?: unknown;
+        claimedRef?: unknown;
+        expectedReceiverName?: unknown;
+        expectedReceiverAccount?: unknown;
+      };
+
+      const channelRaw = typeof body.channel === 'string' ? body.channel.trim().toLowerCase() : '';
+      const channel: ReceiptChannelId | null =
+        channelRaw === 'telebirr' || channelRaw === 'cbe' || channelRaw === 'awash'
+          ? channelRaw
+          : null;
+      if (!channel) {
+        res.status(400).json({
+          approved: false,
+          reason: 'Invalid payment channel.',
+          summary: 'Select Telebirr, CBE, or Awash.',
+          checks: [],
+        });
+        return;
+      }
+
+      const claimedAmountEtb =
+        typeof body.claimedAmountEtb === 'number' && Number.isFinite(body.claimedAmountEtb)
+          ? Math.round(body.claimedAmountEtb)
+          : 0;
+      if (claimedAmountEtb < 10 || claimedAmountEtb > 1_000_000) {
+        res.status(400).json({
+          approved: false,
+          reason: 'Enter a valid deposit amount (10 – 1,000,000 ETB).',
+          summary: 'Invalid deposit amount.',
+          checks: [],
+        });
+        return;
+      }
+
+      const rawBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+      if (!rawBase64 || rawBase64.length < 100 || rawBase64.length > 8_500_000) {
+        res.status(400).json({
+          approved: false,
+          reason: 'Upload a valid payment screenshot image (max 6 MB).',
+          summary: 'Invalid image payload.',
+          checks: [],
+        });
+        return;
+      }
+
+      const strippedBase64 = rawBase64.includes(',')
+        ? rawBase64.slice(rawBase64.indexOf(',') + 1)
+        : rawBase64;
+      const imageBuf = Buffer.from(strippedBase64, 'base64');
+      if (imageBuf.length < 100 || imageBuf.length > 6_200_000) {
+        res.status(400).json({
+          approved: false,
+          reason: 'Image file is empty or exceeds 6 MB.',
+          summary: 'Invalid image size.',
+          checks: [],
+        });
+        return;
+      }
+
+      const detectedMime = detectImageMagicMime(imageBuf);
+      if (!detectedMime) {
+        res.status(400).json({
+          approved: false,
+          reason: 'Only real JPG, PNG, or WebP screenshot images are accepted.',
+          summary: 'Unsupported image format.',
+          checks: [],
+        });
+        return;
+      }
+
+      const imageHash = crypto.createHash('sha256').update(imageBuf).digest('hex');
+      const imageHashShort = `#${imageHash.slice(0, 6).toUpperCase()}`;
+
+      if (verifiedReceipts.hashes.has(imageHash)) {
+        res.status(409).json({
+          approved: false,
+          reason: 'This exact screenshot was already used before. Upload a fresh payment receipt.',
+          summary: 'Duplicate screenshot blocked.',
+          imageHashShort,
+          checks: [
+            {
+              key: 'duplicate',
+              label: 'Unique Screenshot',
+              passed: false,
+              detail: `Already submitted (${imageHashShort})`,
+            },
+          ],
+        });
+        return;
+      }
+
+      const ai = getServerGeminiClient();
+      if (!ai) {
+        res.status(503).json({
+          approved: false,
+          reason:
+            'Automatic screenshot verification is not enabled on this server yet. Please contact Admin.',
+          summary: 'Verification engine unavailable.',
+          checks: [],
+        });
+        return;
+      }
+
+      const claimedRefRaw = typeof body.claimedRef === 'string' ? body.claimedRef.trim() : '';
+      const expectedReceiverName =
+        typeof body.expectedReceiverName === 'string'
+          ? body.expectedReceiverName.trim().slice(0, 80)
+          : '';
+      const expectedReceiverAccount =
+        typeof body.expectedReceiverAccount === 'string'
+          ? body.expectedReceiverAccount.replace(/[^\d]/g, '').slice(0, 30)
+          : '';
+
+      const serverNowMs = Date.now();
+      const serverNowEat = formatEatTimestamp(serverNowMs);
+
+      const prompt = [
+        'You are a strict bank & mobile-money payment receipt auditor for Ethiopia (Telebirr, CBE Bank, Awash Bank).',
+        `Current server time (East Africa Time, UTC+3): ${serverNowEat}.`,
+        `Expected channel: ${channel.toUpperCase()}.`,
+        `Expected deposit amount: ${claimedAmountEtb} ETB.`,
+        expectedReceiverAccount ? `Expected receiver account/phone digits: ${expectedReceiverAccount}.` : '',
+        expectedReceiverName ? `Expected receiver name: ${expectedReceiverName}.` : '',
+        'Inspect this image carefully and return strict JSON matching the schema.',
+        'RULES:',
+        '1. isPaymentReceiptScreenshot: true ONLY if this is genuinely a payment confirmation screenshot/receipt from Telebirr, CBE, or Awash (NOT a photo of people, meme, SMS draft, blank image, chat message, or unrelated app).',
+        '2. isCompletedSuccess: true ONLY if the receipt clearly says Successful / Completed / Transferred / Paid (NOT Pending, Failed, Cancelled, Processing, or pre-confirmation screen).',
+        '3. Extract the exact ETB amount transferred as detectedAmountEtb (number only, excluding fees if shown separately; if unclear set null).',
+        '4. Extract exact detectedTransactionId (e.g. CGE48X9P2K for Telebirr, FT25014ABCD9 for CBE, or Awash reference).',
+        '5. Extract detectedDateTimeText exactly as printed AND convert to ISO YYYY-MM-DDTHH:mm in Gregorian calendar (East Africa Time +03:00 if Ethiopian calendar date is shown convert accurately, or null if date/time is missing/cropped/unreadable).',
+        '6. suspectedTampering: true if you notice ANY signs of editing/Photoshop/fake generator: mismatched font weights/colors, blurry box behind numbers/date/ID, misaligned text, cropped-out date/time, duplicate/inconsistent UI borders, or impossible text.',
+        'Be conservative: if something critical (amount, date/time, Tx ID, success status) is missing or looks tampered, flag it accurately.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      try {
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          store: false,
+          generation_config: { thinking_level: 'low' },
+          input: [
+            {
+              type: 'image',
+              mime_type: detectedMime,
+              data: strippedBase64,
+            },
+            {
+              type: 'text',
+              text: prompt,
+            },
+          ],
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                isPaymentReceiptScreenshot: { type: 'boolean' },
+                isCompletedSuccess: { type: 'boolean' },
+                detectedProvider: {
+                  type: 'string',
+                  description: 'One of: telebirr, cbe, awash, other, unknown',
+                },
+                detectedAmountEtb: {
+                  type: ['number', 'null'],
+                },
+                detectedReceiverName: { type: 'string' },
+                detectedReceiverAccount: { type: 'string' },
+                detectedTransactionId: { type: 'string' },
+                detectedDateTimeText: { type: 'string' },
+                detectedDateTimeIso: {
+                  type: ['string', 'null'],
+                },
+                suspectedTampering: { type: 'boolean' },
+                tamperingNotes: { type: 'string' },
+              },
+              required: [
+                'isPaymentReceiptScreenshot',
+                'isCompletedSuccess',
+                'detectedProvider',
+                'detectedAmountEtb',
+                'detectedReceiverName',
+                'detectedReceiverAccount',
+                'detectedTransactionId',
+                'detectedDateTimeText',
+                'detectedDateTimeIso',
+                'suspectedTampering',
+                'tamperingNotes',
+              ],
+            },
+          },
+        });
+
+        const rawJsonText = (interaction.output_text || '').trim();
+        if (!rawJsonText) {
+          throw new Error('Empty verification response.');
+        }
+
+        const parsed = JSON.parse(rawJsonText) as Partial<ReceiptVerificationExtracted>;
+        const extracted: ReceiptVerificationExtracted = {
+          isPaymentReceiptScreenshot: Boolean(parsed.isPaymentReceiptScreenshot),
+          isCompletedSuccess: Boolean(parsed.isCompletedSuccess),
+          detectedProvider: String(parsed.detectedProvider || 'unknown').trim().toLowerCase(),
+          detectedAmountEtb:
+            typeof parsed.detectedAmountEtb === 'number' && Number.isFinite(parsed.detectedAmountEtb)
+              ? parsed.detectedAmountEtb
+              : null,
+          detectedReceiverName: String(parsed.detectedReceiverName || '').trim().slice(0, 120),
+          detectedReceiverAccount: String(parsed.detectedReceiverAccount || '').trim().slice(0, 80),
+          detectedTransactionId: String(parsed.detectedTransactionId || '').trim().slice(0, 60),
+          detectedDateTimeText: String(parsed.detectedDateTimeText || '').trim().slice(0, 120),
+          detectedDateTimeIso:
+            typeof parsed.detectedDateTimeIso === 'string' && parsed.detectedDateTimeIso.trim()
+              ? parsed.detectedDateTimeIso.trim()
+              : null,
+          suspectedTampering: Boolean(parsed.suspectedTampering),
+          tamperingNotes: String(parsed.tamperingNotes || '').trim().slice(0, 240),
+        };
+
+        const checks: ReceiptCheckItem[] = [];
+
+        // 1. Real receipt screenshot check
+        checks.push({
+          key: 'receipt',
+          label: 'Real Receipt',
+          passed: extracted.isPaymentReceiptScreenshot,
+          detail: extracted.isPaymentReceiptScreenshot
+            ? 'Payment screenshot confirmed'
+            : 'Not a valid bank/Telebirr receipt screenshot',
+        });
+
+        // 2. Completed/Successful status check
+        checks.push({
+          key: 'status',
+          label: 'Success Status',
+          passed: extracted.isCompletedSuccess,
+          detail: extracted.isCompletedSuccess
+            ? 'Payment marked Completed/Successful'
+            : 'Payment is not confirmed as Completed/Successful',
+        });
+
+        // 3. Provider match check
+        const providerMatches =
+          extracted.detectedProvider === channel ||
+          (channel === 'telebirr' && extracted.detectedProvider.includes('telebirr')) ||
+          (channel === 'cbe' && extracted.detectedProvider.includes('cbe')) ||
+          (channel === 'awash' && extracted.detectedProvider.includes('awash'));
+        checks.push({
+          key: 'provider',
+          label: 'Provider Match',
+          passed: providerMatches,
+          detail: providerMatches
+            ? `${channel.toUpperCase()} matched`
+            : `Expected ${channel.toUpperCase()}, found ${extracted.detectedProvider || 'unknown'}`,
+        });
+
+        // 4. Amount check (±1 ETB tolerance)
+        const amountMatches =
+          extracted.detectedAmountEtb !== null &&
+          Math.abs(extracted.detectedAmountEtb - claimedAmountEtb) <= 1;
+        checks.push({
+          key: 'amount',
+          label: 'Amount Match',
+          passed: amountMatches,
+          detail:
+            extracted.detectedAmountEtb === null
+              ? 'Amount not readable on screenshot'
+              : amountMatches
+                ? `${extracted.detectedAmountEtb} ETB matches ${claimedAmountEtb} ETB`
+                : `Screenshot shows ${extracted.detectedAmountEtb} ETB (entered ${claimedAmountEtb} ETB)`,
+        });
+
+        // 5. Date & Time freshness check against real server clock
+        const receiptMs = parseReceiptTimestampMs(extracted.detectedDateTimeIso);
+        const MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours max age
+        const MAX_FUTURE_MS = 15 * 60 * 1000; // 15 min clock skew max
+        let dateTimePassed = false;
+        let dateTimeDetail = 'Date and time must be clearly visible on the screenshot';
+        if (receiptMs !== null) {
+          const ageMs = serverNowMs - receiptMs;
+          if (ageMs < -MAX_FUTURE_MS) {
+            dateTimePassed = false;
+            dateTimeDetail = `Receipt time is in the future (${extracted.detectedDateTimeText || extracted.detectedDateTimeIso})`;
+          } else if (ageMs > MAX_AGE_MS) {
+            const hrs = Math.round(ageMs / (60 * 60 * 1000));
+            dateTimePassed = false;
+            dateTimeDetail = `Screenshot is too old (${hrs}h ago · max 24h)`;
+          } else {
+            dateTimePassed = true;
+            dateTimeDetail = formatEatTimestamp(receiptMs);
+          }
+        }
+        checks.push({
+          key: 'datetime',
+          label: 'Date & Time',
+          passed: dateTimePassed,
+          detail: dateTimeDetail,
+        });
+
+        // 6. Receiver account check (when visible & configured)
+        const detectedDigits = extracted.detectedReceiverAccount.replace(/[^\d]/g, '');
+        let receiverPassed = true;
+        let receiverDetail = extracted.detectedReceiverName
+          ? extracted.detectedReceiverName
+          : 'Verified';
+        if (expectedReceiverAccount.length >= 4 && detectedDigits.length >= 4) {
+          const expectedLast4 = expectedReceiverAccount.slice(-4);
+          if (!detectedDigits.includes(expectedLast4)) {
+            receiverPassed = false;
+            receiverDetail = `Receiver account ending ${detectedDigits.slice(-4)} does not match official account (*${expectedLast4})`;
+          } else {
+            receiverDetail = `Matches official *${expectedLast4}`;
+          }
+        }
+        checks.push({
+          key: 'receiver',
+          label: 'Receiver Account',
+          passed: receiverPassed,
+          detail: receiverDetail,
+        });
+
+        // 7. Transaction ID format & optional match with typed code
+        const refCheck = validateBankTransactionRef(extracted.detectedTransactionId, channel);
+        let txMatchedTyped = true;
+        if (claimedRefRaw) {
+          const typedCheck = validateBankTransactionRef(claimedRefRaw, channel);
+          if (typedCheck.valid && refCheck.valid) {
+            txMatchedTyped = typedCheck.normalizedRef === refCheck.normalizedRef;
+          }
+        }
+        const txPassed = refCheck.valid && txMatchedTyped;
+        checks.push({
+          key: 'txid',
+          label: 'Transaction ID',
+          passed: txPassed,
+          detail: !refCheck.valid
+            ? refCheck.error || 'Transaction ID missing or invalid'
+            : !txMatchedTyped
+              ? `Screenshot ID (${refCheck.normalizedRef}) differs from typed code`
+              : refCheck.normalizedRef,
+        });
+
+        // 8. Duplicate Tx ID check
+        const normalizedTxUpper = refCheck.valid ? refCheck.normalizedRef.toUpperCase() : '';
+        const isDupTx = Boolean(normalizedTxUpper && verifiedReceipts.txRefs.has(normalizedTxUpper));
+        checks.push({
+          key: 'duplicate',
+          label: 'Unique Receipt',
+          passed: !isDupTx,
+          detail: isDupTx
+            ? `Tx ${normalizedTxUpper} was already verified before`
+            : 'Never used before',
+        });
+
+        // 9. Tamper / edit detection check
+        checks.push({
+          key: 'tamper',
+          label: 'Authenticity Check',
+          passed: !extracted.suspectedTampering,
+          detail: extracted.suspectedTampering
+            ? extracted.tamperingNotes || 'Suspicious edits detected'
+            : 'No signs of editing detected',
+        });
+
+        const failedCheck = checks.find((c) => !c.passed);
+        if (failedCheck) {
+          res.status(200).json({
+            approved: false,
+            reason: `${failedCheck.label}: ${failedCheck.detail}`,
+            summary: 'Screenshot rejected — upload an unmodified, recent payment receipt matching your amount and account.',
+            imageHashShort,
+            checks,
+            extracted,
+            serverTimeIso: new Date(serverNowMs).toISOString(),
+          });
+          return;
+        }
+
+        const verifiedDateLabel = receiptMs !== null ? formatEatTimestamp(receiptMs) : serverNowEat;
+        const verifiedTag = `Verified: Screenshot OK (${verifiedDateLabel} · ${imageHashShort})`;
+        const tokenPayload = JSON.stringify({
+          uid,
+          txRef: normalizedTxUpper,
+          amountEtb: claimedAmountEtb,
+          channel,
+          imageHash,
+          issuedAtMs: serverNowMs,
+        });
+        const verificationToken = crypto
+          .createHmac('sha256', SIGNING_KEY)
+          .update(tokenPayload)
+          .digest('hex')
+          .slice(0, 48);
+
+        saveVerifiedReceiptEntry(imageHash, normalizedTxUpper);
+
+        res.json({
+          approved: true,
+          summary: `Verified real ${channel.toUpperCase()} screenshot (${claimedAmountEtb} ETB · ${verifiedDateLabel}).`,
+          verificationToken,
+          verifiedTag,
+          imageHashShort,
+          checks,
+          extracted: {
+            ...extracted,
+            detectedTransactionId: normalizedTxUpper,
+          },
+          serverTimeIso: new Date(serverNowMs).toISOString(),
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to verify screenshot right now.';
+        res.status(502).json({
+          approved: false,
+          reason: `Verification service error: ${message.slice(0, 140)}. Please try again.`,
+          summary: 'Could not complete screenshot inspection.',
+          checks: [],
+        });
+      }
+    }
+  );
+
   app.use(express.json({ limit: '2mb' }));
 
   const distIndexPath = path.join(ROOT_DIR, 'dist', 'index.html');
@@ -919,14 +1489,22 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(ROOT_DIR, 'dist');
+    const distIndexFile = path.join(distPath, 'index.html');
     app.use(
       express.static(distPath, {
         index: false,
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith('.html')) {
+          const baseName = path.basename(filePath);
+          if (
+            filePath.endsWith('.html') ||
+            baseName === 'sw.js' ||
+            baseName === 'registerSW.js'
+          ) {
             res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
             res.setHeader('Pragma', 'no-cache');
             res.setHeader('Expires', '0');
+          } else if (baseName === 'manifest.webmanifest' || baseName.startsWith('workbox-')) {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
           } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
@@ -937,10 +1515,14 @@ async function startServer() {
       res.status(404).type('text/plain').send('Asset not found');
     });
     app.get('*', (_req, res) => {
+      if (!fs.existsSync(distIndexFile)) {
+        res.status(503).type('text/plain').send('Frontend build not found. Run npm run build first.');
+        return;
+      }
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('Expires', '0');
-      res.sendFile(path.join(distPath, 'index.html'));
+      res.sendFile(distIndexFile);
     });
   }
 

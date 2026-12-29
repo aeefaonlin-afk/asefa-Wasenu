@@ -92,7 +92,13 @@ if (typeof window !== 'undefined') {
         : typeof event.reason === 'string'
           ? event.reason
           : '';
-    if (reasonMsg.toLowerCase().includes('target id already exists')) {
+    const reasonLower = reasonMsg.toLowerCase();
+    if (
+      reasonLower.includes('target id already exists') ||
+      reasonLower.includes('popup-closed-by-user') ||
+      reasonLower.includes('cancelled-popup-request') ||
+      reasonLower.includes('the operation was aborted')
+    ) {
       event.preventDefault();
     }
   });

@@ -120,6 +120,7 @@ export function PcHallCashierDesk({
   const [stakeEtb, setStakeEtb] = useState<number>(20);
   const [stakeText, setStakeText] = useState<string>('20');
   const [booking, setBooking] = useState(false);
+  const bookingLockRef = useRef(false);
   const [bookError, setBookError] = useState<string | null>(null);
   const [lastBookedTicket, setLastBookedTicket] = useState<DigitalTicket | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -350,6 +351,8 @@ export function PcHallCashierDesk({
     }
 
     const resolvedLabel = slipLabel.trim() || `Walk-In #${nextWalkInNum}`;
+    if (bookingLockRef.current) return;
+    bookingLockRef.current = true;
     setBooking(true);
     try {
       let drawForBet = openPickableDraw;
@@ -399,6 +402,7 @@ export function PcHallCashierDesk({
     } catch (err) {
       setBookError(err instanceof Error ? err.message : 'Unable to book cash ticket.');
     } finally {
+      bookingLockRef.current = false;
       setBooking(false);
     }
   };

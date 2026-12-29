@@ -1,10 +1,12 @@
 node_modules/
 build/
 dist/
+dist-server/
 coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
 .nexaplay-house-ledger.json
+.nexaplay-verified-receipts.json
 public/assets/aistudio/

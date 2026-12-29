@@ -357,7 +357,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         } else {
           setAuthError('Browser blocked the sign-in popup. Allow popups and try again.');
         }
+      } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthErrorCode(code);
+        setAuthError(
+          `Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, then refresh and try Google Sign-In again.`
+        );
       } else {
+        setAuthErrorCode(code || null);
         setAuthError(err instanceof Error ? err.message : 'Sign-in was cancelled or failed.');
       }
     } finally {

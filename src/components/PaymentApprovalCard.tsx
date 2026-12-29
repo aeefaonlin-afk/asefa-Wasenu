@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   ArrowUpFromLine,
   Building2,
@@ -19,6 +19,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { copyTextReliable } from '../lib/publicLinks';
+import { parseVerifiedScreenshotTag } from '../lib/receiptVerification';
 import { formatTimestamp } from '../lib/sound';
 import {
   approveBranchRefillRequest,
@@ -232,6 +233,12 @@ export function PaymentApprovalCard({
   const [copiedRef, setCopiedRef] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [cardError, setCardError] = useState<string | null>(null);
+  const actionLockRef = useRef(false);
+
+  const verifiedScreenshot = useMemo(
+    () => parseVerifiedScreenshotTag(ticket.message || ''),
+    [ticket.message]
+  );
 
   const matchedClient = useMemo(
     () => clients.find((c) => c.id === ticket.clientId) || null,
@@ -281,7 +288,8 @@ export function PaymentApprovalCard({
   };
 
   const handleConfirmApprove = async () => {
-    if (!actor || busyAction) return;
+    if (!actor || busyAction || actionLockRef.current) return;
+    actionLockRef.current = true;
     setBusyAction('approve');
     setCardError(null);
     try {
@@ -312,6 +320,7 @@ export function PaymentApprovalCard({
       setCardError(msg);
       onError?.(msg);
     } finally {
+      actionLockRef.current = false;
       setBusyAction(null);
     }
   };
@@ -575,6 +584,16 @@ export function PaymentApprovalCard({
             </span>
           </div>
           <p className="text-xs text-slate-200 leading-relaxed">{parsed.verificationSummary}</p>
+          {verifiedScreenshot && (
+            <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              <span>Real Screenshot Verified</span>
+              <span className="font-mono font-normal text-emerald-100/90">
+                · {verifiedScreenshot.dateTimeText}
+                {verifiedScreenshot.hashShort ? ` · ${verifiedScreenshot.hashShort}` : ''}
+              </span>
+            </div>
+          )}
         </div>
       )}
 

@@ -175,3 +175,23 @@ export async function copyTextReliable(text: string): Promise<boolean> {
     return false;
   }
 }
+
+export function downloadTextFile(filename: string, content: string): boolean {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return false;
+  try {
+    const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 100) || 'links.txt';
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = safeName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+

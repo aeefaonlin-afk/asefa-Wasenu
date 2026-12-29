@@ -3854,7 +3854,8 @@ export async function submitPlayerDepositNotice(
   client: ClientPlatform,
   cashEtb: number,
   channelLabel: string,
-  txRef: string
+  txRef: string,
+  verifiedScreenshotTag?: string
 ): Promise<string> {
   if (actor.status !== 'active' && actor.role !== 'owner') {
     throw new Error('Your account is currently suspended or pending approval.');
@@ -3893,8 +3894,20 @@ export async function submitPlayerDepositNotice(
     }
   }
 
+  const safeVerifyTag =
+    typeof verifiedScreenshotTag === 'string' &&
+    /^Verified:\s*Screenshot OK\s*\([^)]{1,100}\)$/i.test(verifiedScreenshotTag.trim())
+      ? verifiedScreenshotTag.trim()
+      : '';
+
   const supId = generateUniqueId('DEP');
   const path = `supportTickets/${supId}`;
+  const messageSegments = [
+    channelLabel,
+    `Tx: ${cleanRef}`,
+    ...(safeVerifyTag ? [safeVerifyTag] : []),
+    `${actor.displayName} (${actor.userCode}) · ${cleanCash.toLocaleString('en-US')} ETB (${requestedCards.toLocaleString('en-US')} Cards)`,
+  ];
   try {
     await setDoc(doc(db, 'supportTickets', supId), {
       id: supId,
@@ -3903,7 +3916,7 @@ export async function submitPlayerDepositNotice(
       submittedByUid: actor.uid,
       submittedByName: actor.displayName.slice(0, 80),
       subject: `Player Deposit · ${cleanCash.toLocaleString('en-US')} ETB (${requestedCards.toLocaleString('en-US')} Cards)`.slice(0, 140),
-      message: `${channelLabel} | Tx: ${cleanRef} | ${actor.displayName} (${actor.userCode}) · ${cleanCash.toLocaleString('en-US')} ETB (${requestedCards.toLocaleString('en-US')} Cards)`.slice(0, 800),
+      message: messageSegments.join(' | ').slice(0, 800),
       priority: 'high',
       status: 'open',
       createdAt: serverTimestamp(),

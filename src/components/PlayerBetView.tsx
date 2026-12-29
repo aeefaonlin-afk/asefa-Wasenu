@@ -1162,8 +1162,11 @@ export function PlayerBetView() {
     }
   }, [hasPlayableBalance, stakeEtb, maxAllowedStakeEtb]);
 
+  const claimLockRef = useRef<string | null>(null);
+
   const handleClaimTicketWin = async (ticket: DigitalTicket) => {
-    if (!profile || claimingTicketId) return;
+    if (!profile || claimingTicketId || claimLockRef.current) return;
+    claimLockRef.current = ticket.id;
     setClaimingTicketId(ticket.id);
     setClaimFeedback(null);
     try {
@@ -1202,6 +1205,7 @@ export function PlayerBetView() {
         isError: true,
       });
     } finally {
+      claimLockRef.current = null;
       setClaimingTicketId(null);
     }
   };
@@ -3510,7 +3514,25 @@ export function PlayerBetView() {
                               </>
                             )
                           ) : !isRoundDone ? (
-                            'Waiting'
+                            (() => {
+                              const spots = Math.max(1, Math.min(10, t.spotCount || t.selectedNumbers.length));
+                              const maxCalc = calculateKenoPayout(spots, spots, stakeCardsVal);
+                              const maxEtb = maxCalc.payoutCards / ratePerEtb;
+                              const curEtb = calc.payoutCards / ratePerEtb;
+                              return (
+                                <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                  {curEtb > 0 && (
+                                    <span className="text-emerald-300 font-extrabold">
+                                      Now +{formatEtbDisplay(curEtb)} ETB
+                                    </span>
+                                  )}
+                                  <span className="text-[#FDE68A] font-extrabold">
+                                    All {spots} → {formatEtbDisplay(maxEtb)} ETB
+                                  </span>
+                                  <span className="text-amber-300">Waiting draw</span>
+                                </span>
+                              );
+                            })()
                           ) : (
                             `-${formatEtbDisplay(stakeEtbVal)} ETB`
                           )}
@@ -3676,6 +3698,54 @@ export function PlayerBetView() {
                       </span>
                     </div>
 
+                    {(() => {
+                      const isWaitingRound =
+                        !(displayDraw?.status === 'completed' || liveDrawnNumbers.length >= 20);
+                      if (!isWaitingRound || visibleFeedItems.ownNewestFirst.length === 0) return null;
+                      const waitStakeEtb = visibleFeedItems.ownNewestFirst.reduce(
+                        (sum, item) => sum + (item.ticket.stakeCards ?? 2) / ratePerEtb,
+                        0
+                      );
+                      const waitMaxEtb = visibleFeedItems.ownNewestFirst.reduce((sum, item) => {
+                        const spots = Math.max(
+                          1,
+                          Math.min(10, item.ticket.spotCount || item.ticket.selectedNumbers.length)
+                        );
+                        const calc = calculateKenoPayout(spots, spots, item.ticket.stakeCards ?? 2);
+                        return sum + calc.payoutCards / ratePerEtb;
+                      }, 0);
+                      const waitCurEtb = visibleFeedItems.ownNewestFirst.reduce((sum, item) => {
+                        const spots = Math.max(
+                          1,
+                          Math.min(10, item.ticket.spotCount || item.ticket.selectedNumbers.length)
+                        );
+                        const hits = item.ticket.selectedNumbers.filter((n) => recentHotSet.has(n)).length;
+                        const calc = calculateKenoPayout(spots, hits, item.ticket.stakeCards ?? 2);
+                        return sum + calc.payoutCards / ratePerEtb;
+                      }, 0);
+                      return (
+                        <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                          <div className="flex items-center gap-2 text-amber-200 font-bold">
+                            <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                            <span>Waiting draw</span>
+                            <span className="text-slate-300 font-normal">
+                              · Bet <strong className="text-white">{formatEtbDisplay(waitStakeEtb)} ETB</strong>
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {waitCurEtb > 0 && (
+                              <span className="text-emerald-300 font-extrabold">
+                                Now: +{formatEtbDisplay(waitCurEtb)} ETB
+                              </span>
+                            )}
+                            <span className="text-[#FDE68A] font-extrabold">
+                              All Hits Win: +{formatEtbDisplay(waitMaxEtb)} ETB
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
                     {visibleFeedItems.ownNewestFirst.map(({ ticket: t, label }) => {
                       const matched = t.selectedNumbers.filter((n) => recentHotSet.has(n));
                       const matchedSet = new Set(matched);
@@ -3753,19 +3823,36 @@ export function PlayerBetView() {
                             compact
                           />
 
-                          <div className="flex items-center justify-between gap-2 text-xs pt-1.5 border-t border-white/10 font-mono tabular-nums">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1.5 border-t border-white/10 font-mono tabular-nums">
                             <span className="text-slate-100 font-semibold">
                               Bet {formatEtbDisplay(stakeEtbVal)} ETB
                             </span>
                             <span
-                              className={`font-bold ${
+                              className={`font-bold flex flex-wrap items-center justify-end gap-1.5 ${
                                 isWinner ? 'text-[#34D399]' : isDrawDone ? 'text-slate-400' : 'text-amber-300'
                               }`}
                             >
                               {isWinner
                                 ? `+${formatEtbDisplay(payoutEtbVal)} ETB`
                                 : !isDrawDone
-                                  ? 'Waiting draw'
+                                  ? (() => {
+                                      const spots = Math.max(1, Math.min(10, t.spotCount || t.selectedNumbers.length));
+                                      const maxEtb = calculateKenoPayout(spots, spots, stakeCardsVal).payoutCards / ratePerEtb;
+                                      const curEtb = payout.payoutCards / ratePerEtb;
+                                      return (
+                                        <>
+                                          {curEtb > 0 && (
+                                            <span className="text-emerald-300 font-extrabold">
+                                              Now +{formatEtbDisplay(curEtb)} ETB
+                                            </span>
+                                          )}
+                                          <span className="text-[#FDE68A] font-extrabold">
+                                            All {spots} → {formatEtbDisplay(maxEtb)} ETB
+                                          </span>
+                                          <span className="text-amber-300">Waiting draw</span>
+                                        </>
+                                      );
+                                    })()
                                   : '0 ETB'}
                             </span>
                           </div>
@@ -3855,12 +3942,12 @@ export function PlayerBetView() {
                                 </p>
                               )}
 
-                              <div className="flex items-center justify-between gap-2 text-xs pt-1.5 border-t border-white/10 font-mono tabular-nums">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1.5 border-t border-white/10 font-mono tabular-nums">
                                 <span className="text-slate-100 font-semibold">
                                   Bet {formatEtbDisplay(otherEtb)} ETB
                                 </span>
                                 <span
-                                  className={`font-bold ${
+                                  className={`font-bold flex flex-wrap items-center justify-end gap-1.5 ${
                                     isOtherWinner
                                       ? 'text-[#34D399]'
                                       : isDrawDone
@@ -3871,7 +3958,25 @@ export function PlayerBetView() {
                                   {isOtherWinner
                                     ? `+${formatEtbDisplay(otherPayoutEtb)} ETB`
                                     : !isDrawDone
-                                      ? 'Waiting draw'
+                                      ? (() => {
+                                          if (!hasNumbers) return 'Waiting draw';
+                                          const spots = Math.max(1, Math.min(10, item.selectedNumbers.length));
+                                          const maxEtb = calculateKenoPayout(spots, spots, item.stakeCards).payoutCards / ratePerEtb;
+                                          const curEtb = otherPayout.payoutCards / ratePerEtb;
+                                          return (
+                                            <>
+                                              {curEtb > 0 && (
+                                                <span className="text-emerald-300 font-extrabold">
+                                                  Now +{formatEtbDisplay(curEtb)} ETB
+                                                </span>
+                                              )}
+                                              <span className="text-[#FDE68A] font-extrabold">
+                                                All {spots} → {formatEtbDisplay(maxEtb)} ETB
+                                              </span>
+                                              <span className="text-amber-300">Waiting draw</span>
+                                            </>
+                                          );
+                                        })()
                                       : '0 ETB'}
                                 </span>
                               </div>
@@ -4023,7 +4128,24 @@ export function PlayerBetView() {
                                 </>
                               )
                             ) : !isRoundDone ? (
-                              'Waiting'
+                              (() => {
+                                const spots = Math.max(1, Math.min(10, t.spotCount || t.selectedNumbers.length));
+                                const maxEtb = calculateKenoPayout(spots, spots, stakeCardsVal).payoutCards / ratePerEtb;
+                                const curEtb = calc.payoutCards / ratePerEtb;
+                                return (
+                                  <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                    {curEtb > 0 && (
+                                      <span className="text-emerald-300 font-extrabold">
+                                        Now +{formatEtbDisplay(curEtb)} ETB
+                                      </span>
+                                    )}
+                                    <span className="text-[#FDE68A] font-extrabold">
+                                      All {spots} → {formatEtbDisplay(maxEtb)} ETB
+                                    </span>
+                                    <span className="text-amber-300">Waiting draw</span>
+                                  </span>
+                                );
+                              })()
                             ) : (
                               `-${formatEtbDisplay(stakeEtbVal)} ETB`
                             )}

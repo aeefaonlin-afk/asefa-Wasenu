@@ -41,6 +41,7 @@ import {
   buildStoreLink,
   buildTvLink,
   copyTextReliable,
+  downloadTextFile,
   validateShareUrl,
 } from '../lib/publicLinks';
 import { formatTimestamp, playSoundCue } from '../lib/sound';
@@ -1413,6 +1414,26 @@ export function AdminDashboardView() {
                 <button
                   type="button"
                   onClick={() => {
+                    const slug = pdfBranchName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+                    const ok = downloadTextFile(
+                      `${pdfBrandName}-${slug}-links.txt`,
+                      `${allLinksBundle}\n\nGenerated: ${new Date().toISOString()}\n`
+                    );
+                    if (ok) {
+                      setErrorMsg(null);
+                      setStatusMessage(`Downloaded all links (including Admin Link) for ${pdfBranchName}.`);
+                    } else {
+                      setErrorMsg('Download blocked by browser. Use Copy All Links instead.');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#D4AF37]/45 bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 text-[#FDE68A] text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download Links</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     setPlayerPreviewMode(true);
                     setActiveSection('ticket');
                   }}
@@ -1429,6 +1450,7 @@ export function AdminDashboardView() {
               <div className="flex items-start gap-4 min-w-0">
                 <div className="p-2 rounded-lg bg-white shrink-0 border border-white/20">
                   <QRCodeSVG
+                    id="nxp-admin-player-qr"
                     value={playerUrl}
                     size={76}
                     level="M"
@@ -1448,6 +1470,41 @@ export function AdminDashboardView() {
                     <span className="font-mono text-emerald-300">01–80</span>, and QR code for{' '}
                     <span className="text-cyan-300">{pdfBranchName}</span> — or let players scan right here.
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        const svgEl = document.getElementById('nxp-admin-player-qr');
+                        if (!svgEl) return;
+                        const svgData = new XMLSerializer().serializeToString(svgEl);
+                        const canvas = document.createElement('canvas');
+                        canvas.width = 512;
+                        canvas.height = 512;
+                        const ctx = canvas.getContext('2d');
+                        const img = new Image();
+                        img.onload = () => {
+                          if (!ctx) return;
+                          ctx.fillStyle = '#FFFFFF';
+                          ctx.fillRect(0, 0, 512, 512);
+                          ctx.drawImage(img, 32, 32, 448, 448);
+                          const a = document.createElement('a');
+                          a.href = canvas.toDataURL('image/png');
+                          a.download = `${pdfBrandName}-${pdfBranchName}-player-qr.png`.replace(/[^a-zA-Z0-9._-]/g, '-');
+                          document.body.appendChild(a);
+                          a.click();
+                          document.body.removeChild(a);
+                          setStatusMessage('Player QR image downloaded.');
+                        };
+                        img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgData)}`;
+                      } catch {
+                        setErrorMsg('Could not export QR image.');
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-emerald-400/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-[11px] font-semibold text-emerald-200 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Download QR PNG</span>
+                  </button>
                 </div>
               </div>
 
@@ -1488,16 +1545,19 @@ export function AdminDashboardView() {
                 { key: 'tv' as const, label: 'Hall Wall TV (1–80)', desc: 'Full-screen wall display connected to the counter PC', url: tvUrl, tone: 'text-amber-300', highlight: false },
                 { key: 'broadcast' as const, label: 'Broadcast Studio TV', desc: 'Alternate wide live draw & winners display screen', url: broadcastUrl, tone: 'text-slate-200', highlight: false },
                 { key: 'approve' as const, label: 'Payment Approvals Desk', desc: 'Approve or reject player deposits and withdrawals', url: approveUrl, tone: 'text-emerald-300', highlight: false },
-                { key: 'admin' as const, label: 'Admin Console', desc: 'Private management, links, PDF slips & audit logs', url: adminUrl, tone: 'text-[#F3E5AB]', highlight: false },
+                { key: 'admin' as const, label: 'Admin Console Link', desc: 'Private management, links, PDF slips & audit logs', url: adminUrl, tone: 'text-[#F3E5AB]', highlight: false, goldHighlight: true },
               ].map((linkItem) => {
                 const isValid = validateShareUrl(linkItem.url);
+                const isGold = 'goldHighlight' in linkItem && linkItem.goldHighlight;
                 return (
                   <div
                     key={linkItem.key}
                     className={`rounded-lg border p-4 flex items-center justify-between gap-3 ${
                       linkItem.highlight
                         ? 'border-emerald-400/50 bg-emerald-500/10 lg:col-span-2'
-                        : 'border-white/10 bg-[#050C0F]'
+                        : isGold
+                          ? 'border-[#D4AF37]/50 bg-[#D4AF37]/10'
+                          : 'border-white/10 bg-[#050C0F]'
                     }`}
                   >
                     <div className="min-w-0 space-y-1">

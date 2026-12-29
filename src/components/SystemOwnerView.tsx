@@ -19,6 +19,7 @@ import {
   Check,
   ExternalLink,
   FileDown,
+  Download,
 } from 'lucide-react';
 import { useNexaPlay } from '../context/NexaPlayContext';
 import { downloadHall1to80Pdf } from '../lib/hallSlipPdf';
@@ -31,6 +32,7 @@ import {
   buildStoreLink,
   buildTvLink,
   copyTextReliable,
+  downloadTextFile,
   validateShareUrl,
 } from '../lib/publicLinks';
 import { formatTimestamp } from '../lib/sound';
@@ -523,6 +525,28 @@ export function SystemOwnerView() {
                 <Copy className="w-3.5 h-3.5" />
               )}
               <span>{copiedLinkKey === 'all' ? 'Copied All' : 'Copy All'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const branchObj = clients.find((c) => c.id === resolvedLinkBranchId);
+                const brandLabel = branchObj?.brandName || settings.brandName || 'NexaPlayKeno';
+                const branchLabel = branchObj?.name || 'Main Hall';
+                const bundle = buildAllBranchLinksText({
+                  brandName: brandLabel,
+                  branchName: branchLabel,
+                  clientId: resolvedLinkBranchId,
+                });
+                const ok = downloadTextFile(
+                  `${brandLabel}-${branchLabel}-links.txt`,
+                  `${bundle}\n\nGenerated: ${new Date().toISOString()}\n`
+                );
+                setNotice(ok ? `Downloaded all links (including Admin Link) for ${branchLabel}.` : 'Download blocked.');
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37]/45 bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 text-[#FDE68A] text-xs font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download Links</span>
             </button>
             <button
               type="button"
