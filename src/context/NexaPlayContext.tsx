@@ -763,11 +763,32 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
         } catch {
           lastReloadAt = 0;
         }
-        if (!Number.isFinite(lastReloadAt) || Date.now() - lastReloadAt > 5_000) {
+        if (!Number.isFinite(lastReloadAt) || Date.now() - lastReloadAt > 20_000) {
           try {
             window.sessionStorage.setItem(reloadGuardKey, String(Date.now()));
           } catch {
             // Ignore storage restriction
+          }
+          appVersionRef.current = data.version;
+          try {
+            const tasks: Promise<unknown>[] = [];
+            if ('caches' in window) {
+              tasks.push(window.caches.delete('nxp-html-pages').catch(() => false));
+            }
+            if ('serviceWorker' in navigator) {
+              tasks.push(
+                navigator.serviceWorker
+                  .getRegistration()
+                  .then((reg) => (reg ? reg.update() : undefined))
+                  .catch(() => undefined)
+              );
+            }
+            await Promise.race([
+              Promise.all(tasks),
+              new Promise((resolve) => window.setTimeout(resolve, 400)),
+            ]);
+          } catch {
+            // Proceed straight to clean reload
           }
           try {
             const url = new URL(window.location.href);
@@ -788,7 +809,7 @@ export function NexaPlayProvider({ children }: { children: React.ReactNode }) {
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void checkVersionAndSyncClock();
-    }, 180_000);
+    }, 45_000);
     const onWake = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void checkVersionAndSyncClock();
