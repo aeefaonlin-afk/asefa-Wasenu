@@ -485,16 +485,7 @@ export async function syncUserOnSignIn(
     const seenAtIso = new Date().toISOString();
 
     if (!existingSnap.exists()) {
-      let initialStatus: UserProfile['status'] = 'active';
-      const isDirectPhonePlayer = isSyntheticPhoneEmail(email) && linkType !== 'store';
-      if (
-        resolvedRole === 'user' &&
-        !isDirectPhonePlayer &&
-        settingsSnap?.exists() &&
-        settingsSnap.data()?.requireLinkApproval === true
-      ) {
-        initialStatus = 'pending';
-      }
+      const initialStatus: UserProfile['status'] = 'active';
 
       const userCode = `NXP-${uid.slice(0, 6).toUpperCase()}`;
       const newProfile: UserProfile = {

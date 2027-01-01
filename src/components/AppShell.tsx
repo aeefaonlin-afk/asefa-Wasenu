@@ -571,48 +571,6 @@ export function AppShell() {
     activeSection === 'ticket' ||
     (playerPreviewMode && activeSection !== 'store' && activeSection !== 'owner' && activeSection !== 'admin');
 
-  if (linkEntryType === 'store' && role === 'user') {
-    return (
-      <div className="min-h-screen nexaplay-system-bg text-slate-100 flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-2xl border border-cyan-500/35 bg-[#0D1512] p-7 text-center space-y-4 shadow-2xl">
-          <div className="w-12 h-12 rounded-2xl bg-cyan-500/15 border border-cyan-400/35 flex items-center justify-center mx-auto">
-            <Store className="w-6 h-6 text-cyan-300" />
-          </div>
-          <NexaPlayLogo
-            brandName={activeClient?.brandName || settings.brandName || 'NexaPlayKeno'}
-            variant={settings.logoVariant}
-            accentColor={settings.accentColor}
-            goldColor={settings.goldColor}
-            size="md"
-          />
-          <div className="space-y-1">
-            <h1 className="text-xl font-display font-bold text-white">Pending</h1>
-            <p className="text-xs text-slate-300">
-              {profile?.displayName} · <span className="font-mono font-bold text-[#D4AF37]">{profile?.userCode}</span>
-            </p>
-          </div>
-          <div className="flex items-center gap-2 pt-2">
-            <button
-              type="button"
-              onClick={handleGateRefresh}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshingGate ? 'animate-spin' : ''}`} />
-              <span>{refreshingGate ? 'Syncing...' : 'Refresh'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void signOutUser()}
-              className="flex-1 py-2.5 rounded-lg border border-white/15 hover:bg-white/5 text-xs font-semibold text-white cursor-pointer"
-            >
-              Sign Out
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   if (isPlayerOnly) {
     if (activeSection === 'print') {
       return (
