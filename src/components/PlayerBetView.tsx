@@ -3260,19 +3260,15 @@ export function PlayerBetView() {
                     }}
                   />
                 ) : selectedSpotTiers.length > 0 ? (() => {
-                  const minTier = selectedSpotTiers[0];
                   const maxTier = selectedSpotTiers[selectedSpotTiers.length - 1];
-                  const minWinEtb = ratePerEtb > 0 ? minTier.payoutCards / ratePerEtb : minTier.payoutCards;
                   const maxWinEtb = ratePerEtb > 0 ? maxTier.payoutCards / ratePerEtb : maxTier.payoutCards;
                   return (
                     <div className="rounded-lg border border-emerald-500/35 bg-[#0E241A]/90 px-3 py-2 flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
-                      <span className="text-emerald-200 font-semibold truncate">
-                        If You Win ({selectedNumbers.length} {selectedNumbers.length === 1 ? 'pick' : 'picks'} · {formatEtbDisplay(stakeEtb)} ETB)
+                      <span className="text-emerald-200 font-bold truncate">
+                        {maxTier.hits === 1 ? '1 Hit' : `All ${maxTier.hits} Hits`}
                       </span>
                       <span className="text-[#FDE68A] font-extrabold whitespace-nowrap shrink-0">
-                        {minTier.hits === maxTier.hits
-                          ? `${formatEtbDisplay(maxWinEtb)} ETB`
-                          : `${formatEtbDisplay(minWinEtb)} – ${formatEtbDisplay(maxWinEtb)} ETB`}
+                        {formatEtbDisplay(maxWinEtb)} ETB
                       </span>
                     </div>
                   );
