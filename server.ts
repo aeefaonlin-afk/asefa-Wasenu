@@ -1005,7 +1005,12 @@ export function createApiApp() {
 
   const distIndexPath = path.join(ROOT_DIR, 'dist', 'index.html');
   const fallbackBootVersion =
-    process.env.K_REVISION || process.env.BUILD_ID || crypto.randomBytes(6).toString('hex');
+    process.env.RENDER_GIT_COMMIT?.slice(0, 12) ||
+    process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 12) ||
+    process.env.VERCEL_DEPLOYMENT_ID ||
+    process.env.K_REVISION ||
+    process.env.BUILD_ID ||
+    crypto.randomBytes(6).toString('hex');
   let cachedDistMtimeMs = -1;
   let cachedDistHash = '';
 
